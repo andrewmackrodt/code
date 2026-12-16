@@ -297,24 +297,23 @@ CLIs that are in this image, with the logins you made in [Quick start](#quick-st
 
 1. Set `ENABLE_ORCA=1`, in `./setup.sh` or `.env`, then build the image again and recreate the container. It adds about
    290 MB, so it is only in images that are built with this setting.
-2. If the container runs on another machine, forward the port to yours. This can go through the container's SSH server:
+2. If the container runs on another machine, set up a [reverse proxy](#orca-behind-a-reverse-proxy), or forward the port to
+   yours. This can go through the container's SSH server:
 
    ```bash
    ssh -N -L 6768:localhost:6768 -p 2222 dev@<host>
    ```
 
-3. On the host, ask for a link and open it in your browser. It gives full access to Orca, and with that to everything in
-   the container, so treat it like a password.
+3. On the host, ask for a link and open it in your browser. It works for one browser, and gives that full access to Orca,
+   and with that to everything in the container. Until it is used, treat it like a password.
 
    ```bash
    podman exec -u dev code orca-ide pair --address localhost
    ```
 
-The browser stays connected after that, also when the container is recreated. `orca-ide pair devices` lists the browsers with
+You do this once per browser. It stays connected after that, also when the container is recreated. `orca-ide pair devices` lists the browsers with
 access, and `orca-ide pair revoke <id>` removes one.
 
-- **From other devices**: a browser only connects over HTTPS or to `localhost`. Without a tunnel you need a proxy with a
-  certificate in front of the port. Then give its name to `pair --address`, e.g. `https://orca.example.com`.
 - **Adding a project**: for a repository that is already in the container, use `orca-ide repo add --path <folder>` or the
   interface.
 - **Files**: `~/orca` is a link to `/workspace/sessions/.orca`, so projects and worktrees are stored with the sessions. The
@@ -325,6 +324,43 @@ access, and `orca-ide pair revoke <id>` removes one.
 
 The last two are only set at Orca's first start; change them in its settings. Orca's telemetry is off. Restarting the service
 leaves the agents running, but recreating the container stops them.
+
+#### Orca behind a reverse proxy
+
+The proxy has to use HTTPS, pass WebSockets on, and serve Orca at the root of its own host name. With
+[Caddy](https://caddyserver.com) that is:
+
+```
+orca.example.com {
+    reverse_proxy 127.0.0.1:6768
+}
+```
+
+With nginx, put this in a `server` block that has your certificate:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:6768;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_read_timeout 1d;
+}
+```
+
+If the proxy runs on another machine or in a container, it can't reach `127.0.0.1` on the host: set `ORCA_BIND` to an address
+of the host that it can reach. Then ask for links with the public name, one for each browser:
+
+```bash
+podman exec -u dev code orca-ide pair --address https://orca.example.com
+```
+
+From then on, open `https://orca.example.com` in that browser.
+
+Pairing can't be turned off, as it is the only login that Orca has: without it, anyone who finds the address could run commands
+in the container. Orca's documentation advises against putting its port on the public internet, even so. Keep the name
+inside your network or VPN, or let the proxy ask for a login of its own first.
 
 ### Runners
 
@@ -497,7 +533,8 @@ The image builds on amd64 and arm64, with two differences on arm64:
 | `claude` keeps restarting | Not logged in, or `Workspace not trusted`: see steps 4 and 5 of [Quick start](#quick-start); details are in `/var/log/claude-rc.log` in the container |
 | SSH rejects your key | It is missing from `SSH_AUTHORIZED_KEYS`, or the container wasn't recreated after adding it |
 | The log says that `Orca is not in this image` | It was built without `ENABLE_ORCA=1`: run `podman-compose build` and recreate the container |
-| Orca's page doesn't connect | The link was made for another address, or the page is not on HTTPS or `localhost`: see [Orca](#orca) |
+| Orca's page doesn't connect | The link was made for another address, the page is not on HTTPS or `localhost`, or the proxy doesn't pass WebSockets on: see [Orca](#orca) |
+| Orca opens but shows no projects | The link was already used by another browser, or its access was revoked: ask for a new link |
 | `runner ls` says `Permission denied` | The runner doesn't have the key from `runner key` in `SSH_AUTHORIZED_KEYS`, or wasn't recreated after adding it |
 | The container stops or a build is killed without an error | Out of memory: raise `MEMORY_LIMIT`, or lower `TMP_SIZE` or the number of parallel jobs |
 | `No space left on device` in `/tmp` | `TMP_SIZE` is too small: raise it, or set `TMPDIR` to a folder in the session |
