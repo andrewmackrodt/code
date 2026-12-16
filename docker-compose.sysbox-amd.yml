@@ -1,0 +1,10 @@
+# What an AMD GPU needs on top of docker-compose.amd.yml with Sysbox.
+services:
+  code:
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      # Sysbox can't mount this in its own place, so entrypoint.sh does. ROCm finds the GPU through it.
+      - /sys/devices/virtual/kfd:/host-kfd:ro

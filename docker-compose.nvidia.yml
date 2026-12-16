@@ -1,4 +1,4 @@
-# NVIDIA GPU, through the NVIDIA Container Toolkit (CDI). No build arg needed.
+# NVIDIA GPU with Podman, through the NVIDIA Container Toolkit (CDI). No build arg needed.
 services:
   code:
     devices:

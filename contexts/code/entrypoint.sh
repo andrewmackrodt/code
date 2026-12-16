@@ -33,7 +33,8 @@ RC_HOME="${RC_HOME:-/home/$RC_USER}"
 
 enabled() { case "${1:-}" in 1|true|yes|on) return 0;; *) return 1;; esac; }
 if [ "$(id -u)" = 0 ]; then
-  # Root here is NOT host root: rootless Podman (or Sysbox) runs this container in a user namespace.
+  # Root here is NOT host root under rootless Podman or Sysbox, which run this container in a user namespace. It is
+  # under Docker's own runtime, with only Docker's default capabilities. The agents always run as dev.
   if ! enabled "${ENABLE_CLAUDE:-}" && ! enabled "${ENABLE_OPENCODE:-}" && ! enabled "${ENABLE_ORCA:-}" \
      && ! enabled "${ENABLE_SSH:-}"; then
     echo "ERROR: nothing to start: set at least one of ENABLE_CLAUDE=1, ENABLE_OPENCODE=1, ENABLE_ORCA=1 and ENABLE_SSH=1" >&2
@@ -80,6 +81,11 @@ if [ "$(id -u)" = 0 ]; then
   if [ ! -s "$runners" ]; then rm -f "$runners"
   else   # make the key now, so that it can be shown before the first connection
     setpriv --reuid "$RC_USER" --regid "$RC_USER" --init-groups env HOME="$RC_HOME" USER="$RC_USER" runner key > /dev/null
+  fi
+
+  # ROCm finds AMD GPUs through this folder, which Sysbox can't mount here itself (docker-compose.sysbox-amd.yml).
+  if [ -d /host-kfd ]; then
+    mount --bind /host-kfd /sys/devices/virtual/kfd || echo "could not mount /sys/devices/virtual/kfd: ROCm won't find the GPU" >&2
   fi
 
   # A tmpfs on /tmp hides the folder that the image made for OpenCode.
@@ -255,7 +261,7 @@ if [ "${1:-}" = "autoresume" ]; then
 fi
 
 # The host draws a full-screen TUI. Run it on its own pseudo-terminal (script) and
-# keep that output in a file, so the container log (podman logs) only gets
+# keep that output in a file, so the container log (podman logs or docker logs) only gets
 # plain one-line status messages instead of clear-screen escape codes.
 claude_host() {
   local rc
@@ -310,7 +316,8 @@ orca_server() {
   local bind=0.0.0.0 port=6768
   if [ -n "${ORCA_INTERNAL_PORT:-}" ]; then bind=127.0.0.1 port=$ORCA_INTERNAL_PORT; fi
   # Without --no-pairing, every start would print a link in the log that gives access to Orca.
-  echo "starting orca on port $port; for a link to open it: podman exec -u $USER <container> orca-ide pair --address localhost"
+  local engine=podman; [ ! -e /.dockerenv ] || engine=docker
+  echo "starting orca on port $port; for a link to open it: $engine exec -u $USER <container> orca-ide pair --address localhost"
   cd /workspace && exec orca-ide serve --bind "$bind" --port "$port" --no-pairing
 }
 

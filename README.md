@@ -8,6 +8,8 @@ neither of them started. The [Codex](https://developers.openai.com/codex/cli) an
 [Orca](https://github.com/stablyai/orca) can be added to use all four from a browser.
 
 - **Runs on any Linux host**, with an NVIDIA GPU, an AMD GPU or none. GPU runtimes are only installed on request.
+- **Podman or Docker**: rootless Podman by default, else Docker, with the Sysbox runtime if you have it. With Docker
+  Desktop it also runs on a Mac.
 - **One clone per session**, so parallel agents don't share a working tree.
 - **More machines if you have them**: agents can build and test on other computers over SSH, while all logins stay on
   one. See [Runners](#runners).
@@ -20,7 +22,11 @@ neither of them started. The [Codex](https://developers.openai.com/codex/cli) an
 
 ## Requirements
 
-- A Linux host, amd64 or arm64
+A Linux host, amd64 or arm64, with Podman or Docker; or a Mac with Docker Desktop. `setup.sh` finds out what is there, and
+suggests Podman if both are. See [Podman or Docker](#podman-or-docker) for the differences.
+
+**For Podman**:
+
 - Rootless [Podman](https://podman.io) with `podman-compose`. On Ubuntu or Debian:
 
   ```bash
@@ -29,7 +35,10 @@ neither of them started. The [Codex](https://developers.openai.com/codex/cli) an
 
 - A line with 65536 ids for your user in both `/etc/subuid` and `/etc/subgid` (most distributions add it)
 
-Docker can build the image but can't start this compose file: `userns_mode: keep-id` is a Podman feature.
+**For Docker**: Docker Engine or Docker Desktop, with its compose plugin, and a user that may use it.
+
+> The commands in this document are for Podman. With Docker, use `docker` for `podman` and `docker compose` for
+> `podman-compose`.
 
 ## Quick start
 
@@ -87,7 +96,8 @@ Docker can build the image but can't start this compose file: `userns_mode: keep
 The Claude Code service retries every 30 seconds until both are done. The machine then appears in Claude Code under
 the name you chose.
 
-To start the container at boot, accept that step in `./setup.sh doctor`, or run:
+With Docker, the container starts when Docker does. With Podman, accept that step in `./setup.sh doctor` to start the container at
+boot, or run:
 
 ```bash
 sudo loginctl enable-linger "$USER" && systemctl --user enable podman-restart.service
@@ -100,13 +110,13 @@ sudo loginctl enable-linger "$USER" && systemctl --user enable podman-restart.se
 | File | Contents |
 |---|---|
 | `.env` | Settings, created from [.env.sample](.env.sample), which describes each one |
-| `docker-compose.override.yml` | The GPU and KVM devices to pass in, and an in-memory `/tmp`; loaded automatically |
+| `docker-compose.override.yml` | What Docker needs, the GPU and KVM devices to pass in, and an in-memory `/tmp`; loaded automatically |
 
 Run it again at any time to change your answers. It offers the current settings as defaults and keeps everything
 in `.env` that it doesn't ask about. It never builds or starts anything, and only its `doctor` uses `sudo`.
 
 ```
-./setup.sh [--gpu nvidia|amd|none] [--yes]
+./setup.sh [--engine podman|docker] [--runtime runc|sysbox-runc] [--gpu nvidia|amd|none] [--yes]
 ./setup.sh doctor
 ```
 
@@ -117,6 +127,39 @@ build argument:
 podman-compose down && podman-compose up -d
 ```
 
+### Podman or Docker
+
+| | Podman | Docker with Sysbox | Docker with runc |
+|---|---|---|---|
+| Root in the container is | An unprivileged id of your user | An unprivileged id | The host's root, with Docker's default capabilities |
+| Containers in the container | Podman | Docker; Podman depends on the version | Podman |
+| Codex's own sandbox | Works | Depends on the version and the host | Works |
+| NVIDIA GPU | Yes | No | Yes, with the `nvidia` runtime |
+| AMD GPU | Yes | Yes | Yes |
+
+`setup.sh` asks Docker which runtimes it has: an NVIDIA GPU uses `nvidia`, else it suggests
+[Sysbox](https://github.com/nestybox/sysbox) if that is installed, and otherwise uses `runc`, Docker's standard one. With any of
+them, agents run as the user `dev`, without root rights. Only Sysbox's Docker daemon gives them root, in the container and not on
+the host.
+
+- **Isolation**: with `runc` and `nvidia`, the container runs without Docker's seccomp and AppArmor filters, which would block
+  containers in the container and Codex's sandbox. Podman and Sysbox isolate it better. With Docker Desktop, it is in a
+  virtual machine as well.
+- **Ubuntu 24.04 and later** only let programs with an AppArmor profile make the user namespaces that these sandboxes need. With
+  `runc` and `nvidia`, `setup.sh` selects the `podman` profile that Ubuntu comes with.
+- **Sysbox 0.7.2** broke the `podman` command in the container and Codex's sandbox; both work with 0.7.1, which lacks the security
+  fixes of 0.7.2. `docker` works with either, through the daemon that `setup.sh` offers to start (`ENABLE_DOCKER`).
+- **Codex with Sysbox**: on Ubuntu 24.04 and later its sandbox doesn't work with 0.7.1 either, unless the kernel lacks Ubuntu's limit
+  on user namespaces. Without it, Codex can only run commands with `codex --sandbox danger-full-access`, which leaves the
+  container as the only barrier.
+- **Docker Desktop**: no GPU and no KVM. The container gets at most the CPUs and memory in Docker Desktop's settings, so raise
+  those for large builds. Keep sessions in their volume, as folders of the Mac are much slower.
+- **Firewall**: on Linux, ports that Docker publishes are not filtered by `ufw`. The SSH port is open to your network unless you set
+  `SSH_PORT=127.0.0.1:2222`.
+- **Rootless Docker** and `userns-remap` are not supported, as files in `./data` would get another owner.
+
+Podman and Docker each have their own images and volumes, so logins and sessions don't move along when you switch.
+
 ### Resources
 
 `setup.sh` asks about each of these, and `none` (an empty value in `.env`) is always a valid answer.
@@ -126,13 +169,13 @@ podman-compose down && podman-compose up -d
 | `CPU_LIMIT` | `8` or `1.5` | The container can use every CPU |
 | `MEMORY_LIMIT` | `32g` | The container can use all memory |
 | `TMP_SIZE` | `16g` | `/tmp` is on disk |
-| `SESSIONS_DIR` | `/mnt/fast/sessions` | Sessions are in a Podman volume |
+| `SESSIONS_DIR` | `/mnt/fast/sessions` | Sessions are in a volume |
 
 **`/tmp` in memory** speeds up work that writes many scratch files, most of all on a hard disk. `TMP_SIZE` is a
 maximum: memory is only used for the files that are there. They count towards `MEMORY_LIMIT` and are gone when the
 container stops. On the first run, `setup.sh` suggests a quarter of the memory when there is about 32 GB or more.
 
-**Limits** need systemd to let your user set them, which is the default on recent distributions. If
+**Limits** with Podman need systemd to let your user set them, which is the default on recent distributions. If
 `./setup.sh doctor` says that it doesn't, create `/etc/systemd/system/user@.service.d/delegate.conf`:
 
 ```
@@ -164,7 +207,8 @@ checks again after each fix. It can run at any time, and only lists the problems
 | Permissions of `/dev/kvm`, `/dev/kfd` and `/dev/dri/renderD*` | A missing NVIDIA driver or Container Toolkit |
 | Missing id ranges in `/etc/subuid` and `/etc/subgid` | A device that doesn't exist, e.g. with virtualisation off in the BIOS |
 | A missing NVIDIA device file, or one that Podman 4 can't read | Missing Podman packages on systems without `apt` |
-| Missing Podman packages on Ubuntu and Debian | |
+| Missing Podman packages on Ubuntu and Debian | A missing Docker, compose plugin or Sysbox, or no access to Docker |
+| Docker that is not running, or doesn't know the NVIDIA runtime | More CPUs than Docker has |
 | Starting the container at boot | CPU or memory limits that your user may not set |
 | | A `SESSIONS_DIR` that is missing or not writable |
 
@@ -191,7 +235,7 @@ Blender and the [toolchains](#toolchains). Change them there.
 
 | Host | `setup.sh --gpu` | Installed in the image | Devices passed in |
 |---|---|---|---|
-| NVIDIA | `nvidia` | Nothing extra: the host's driver is mounted at run time | `nvidia.com/gpu=all` |
+| NVIDIA | `nvidia` | Nothing extra: the host's driver is mounted at run time | `nvidia.com/gpu=all`, or Docker's `nvidia` runtime |
 | AMD | `amd` | ROCm, unless you decline it | `/dev/dri`, `/dev/kfd` |
 | None | `none` | Nothing extra | None |
 
@@ -212,7 +256,9 @@ podman exec -u dev code vulkaninfo --summary
 
 Install the driver and the
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
-on the host. Its `nvidia-cdi-refresh` service describes the GPU to Podman in `/var/run/cdi/nvidia.yaml`.
+on the host. With Docker, `./setup.sh doctor` then adds its runtime to Docker. The rest of this section is for Podman.
+
+The toolkit's `nvidia-cdi-refresh` service describes the GPU to Podman in `/var/run/cdi/nvidia.yaml`.
 
 Podman 4 (Ubuntu 24.04) can't read the newer format of that file. `./setup.sh doctor` switches to the older one, or
 do it yourself:
@@ -234,8 +280,8 @@ permissions below. `podman exec -u dev code rocminfo` should then list the GPU.
 
 ### Device permissions
 
-Rootless Podman drops your membership of groups such as `render` and `kvm`, so `/dev/dri/renderD*`, `/dev/kfd` and
-`/dev/kvm` must be accessible to every user. Note that this covers all local users of the host. `./setup.sh doctor`
+Rootless Podman drops your membership of groups such as `render` and `kvm`, and Sysbox doesn't know them, so
+`/dev/dri/renderD*`, `/dev/kfd` and `/dev/kvm` must be accessible to every user. Note that this covers all local users of the host. `./setup.sh doctor`
 sets this up. To do it yourself, create `/etc/udev/rules.d/70-container-devices.rules` with the lines you need:
 
 ```
@@ -261,7 +307,7 @@ sudo udevadm control --reload && sudo udevadm trigger
 | Orca | `ENABLE_ORCA=1`, then rebuild | `http://127.0.0.1:6768` (`ORCA_BIND`) |
 | SSH | `ENABLE_SSH=1` | Port 2222 on every host interface (`SSH_PORT`) |
 | Podman API socket | `ENABLE_PODMAN=1` | `/run/user/<uid>/podman/podman.sock`, inside the container |
-| Docker daemon | `ENABLE_DOCKER=1` | Inside the container; needs the Sysbox runtime, not rootless Podman |
+| Docker daemon | `ENABLE_DOCKER=1` | Inside the container; only with the Sysbox runtime |
 
 At least one of the first four is required; SSH alone is fine. Show or restart services with:
 
@@ -457,6 +503,7 @@ little more space than its working files, which are never shared. You can delete
 | `/workspace/shared` | `./data/code/shared` | Files shared between sessions and with the host |
 | `/home/dev` | Volume `code_home` | Logins, settings, browsers |
 | `/home/dev/.local/share/containers` | Volume `code_containers` | Images and containers of the inner Podman |
+| `/var/lib/docker` | Volume `code_docker` | Images and containers of the inner Docker, only with Sysbox |
 | `/etc/ssh/keys` | Volume `code_ssh` | SSH host keys |
 
 The services use `/workspace` as their project directory, so they can read and share files from either folder without
@@ -550,6 +597,7 @@ The image builds on amd64 and arm64, with two differences on arm64:
 |---|---|
 | The container restarts with `nothing to start` | `ENABLE_CLAUDE`, `ENABLE_OPENCODE`, `ENABLE_ORCA` and `ENABLE_SSH` are all off |
 | The container doesn't start and names a missing device | `docker-compose.override.yml` doesn't fit this host: run `./setup.sh --gpu none`, or fix the device |
+| `invalid userns mode: keep-id` | Docker needs the file that `setup.sh` writes: run `./setup.sh --engine docker` |
 | `vulkaninfo` only lists `llvmpipe` | No GPU is passed in, or its [device permissions](#device-permissions) are too strict |
 | `claude` keeps restarting | Not logged in, or `Workspace not trusted`: see steps 4 and 5 of [Quick start](#quick-start); details are in `/var/log/claude-rc.log` in the container |
 | SSH rejects your key | It is missing from `SSH_AUTHORIZED_KEYS`, or the container wasn't recreated after adding it |
@@ -566,8 +614,12 @@ The image builds on amd64 and arm64, with two differences on arm64:
 ```
 setup.sh                      first-time setup, reconfiguration and the host doctor
 .env.sample                   all settings, with descriptions
-docker-compose.yml            the container, without any devices
-docker-compose.nvidia.yml     parts that setup.sh copies into docker-compose.override.yml
+docker-compose.yml            the container, for Podman and without any devices
+docker-compose.docker.yml     parts that setup.sh copies into docker-compose.override.yml
+docker-compose.docker-nvidia.yml
+docker-compose.sysbox.yml
+docker-compose.sysbox-amd.yml
+docker-compose.nvidia.yml
 docker-compose.amd.yml
 docker-compose.kvm.yml
 docker-compose.tmpfs.yml

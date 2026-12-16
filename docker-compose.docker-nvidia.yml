@@ -1,0 +1,7 @@
+# NVIDIA GPU with Docker, through the NVIDIA Container Toolkit's runtime. No build arg needed.
+services:
+  code:
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      # the default leaves out graphics (OpenGL, Vulkan) and video
+      - NVIDIA_DRIVER_CAPABILITIES=all

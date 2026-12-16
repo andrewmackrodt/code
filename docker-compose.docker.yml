@@ -1,0 +1,11 @@
+# Docker instead of Podman, with any of its runtimes. setup.sh adds the runtime itself (runc, sysbox-runc or nvidia).
+services:
+  code:
+    # Docker has no keep-id
+    userns_mode: !reset null
+    # Docker's default profiles block user namespaces and mounts. The inner Podman and the sandbox that Codex runs its
+    # commands in need them, and Podman's own defaults allow them.
+    security_opt:
+      - seccomp=unconfined
+      # setup.sh makes this apparmor=podman on Ubuntu 24.04 and later, which only allow user namespaces with a profile
+      - apparmor=unconfined

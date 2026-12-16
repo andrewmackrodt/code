@@ -60,7 +60,7 @@ RUN apt-get update \
 
 #==============================================================================
 # Containers inside this container (see entrypoint.sh)
-#   Podman: rootless, no daemon, works under a rootless Podman host. Always usable.
+#   Podman: rootless, no daemon, works under a rootless Podman host, Docker and Sysbox.
 #   Docker: dockerd needs the Sysbox runtime or a privileged container. ENABLE_DOCKER=1 starts it.
 # /usr/local/bin/docker uses dockerd when it is running, else Podman's compatible command.
 #==============================================================================

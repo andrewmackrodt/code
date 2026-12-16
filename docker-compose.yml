@@ -1,8 +1,9 @@
 ---
-# The code container, for rootless Podman (podman-compose). See README.md for host setup.
+# The code container, for rootless Podman (podman-compose) as it is. See README.md for host setup.
 #
-# No devices here: GPU and KVM access is in docker-compose.{nvidia,amd,kvm}.yml. ./setup.sh writes the ones
-# this host needs to docker-compose.override.yml, which is loaded automatically.
+# What Docker needs is in docker-compose.{docker,docker-nvidia,sysbox,sysbox-amd}.yml, and GPU and KVM access in
+# docker-compose.{nvidia,amd,kvm}.yml. ./setup.sh writes what this host needs to docker-compose.override.yml, which is
+# loaded automatically.
 
 # Newer podman-compose versions create a pod by default, which can't be combined with userns_mode.
 x-podman:
@@ -29,7 +30,7 @@ services:
         USER_UID: ${PUID:-1000}
         VIDEO_GID: ${VIDEO_GID:-44}
     # your host user = dev in the container (files in ./data have your uid); the entrypoint starts as
-    # the container's root, which is an unprivileged subordinate id on the host
+    # the container's root, which is an unprivileged subordinate id on the host (not with Docker's own runtime)
     user: root
     userns_mode: "keep-id:uid=${PUID:-1000},gid=${PGID:-1000}"
     ports:
@@ -47,7 +48,7 @@ services:
       - ENABLE_OPENCODE=${ENABLE_OPENCODE:-}
       - ENABLE_ORCA=${ENABLE_ORCA:-}
       - ENABLE_SSH=${ENABLE_SSH:-}
-      # an inner dockerd (Sysbox only, not under rootless Podman); Podman's Docker-compatible API socket
+      # an inner dockerd (Sysbox only); Podman's Docker-compatible API socket
       # (the podman/docker commands work without it)
       - ENABLE_DOCKER=${ENABLE_DOCKER:-}
       - ENABLE_PODMAN=${ENABLE_PODMAN:-}

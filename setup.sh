@@ -1,7 +1,8 @@
 #!/bin/sh
 # First-time setup, and reconfiguration at any later time: asks what this host should run, then writes
 #   .env                         settings (created from .env.sample; keys not asked about are kept)
-#   docker-compose.override.yml  the GPU and KVM devices to pass in, and an in-memory /tmp
+#   docker-compose.override.yml  what Docker needs (the compose file itself is for Podman), the GPU and KVM devices to
+#                                pass in, and an in-memory /tmp
 # It changes nothing outside this folder: no sudo, no build, no start. `setup.sh doctor` can fix problems on
 # the host, with sudo, and asks before every change. See README.md.
 set -eu
@@ -16,13 +17,15 @@ NVIDIA_FLAG=no-additional-gids-for-device-nodes
 
 usage() {
   cat <<'USAGE'
-usage: ./setup.sh [--gpu nvidia|amd|none] [--yes]
+usage: ./setup.sh [--engine podman|docker] [--runtime runc|sysbox-runc] [--gpu nvidia|amd|none] [--yes]
        ./setup.sh doctor
 
-  doctor        check this host and offer to fix each problem; nothing is changed without your "y"
-  --gpu <type>  use this GPU setting instead of asking
-  --yes, -y     ask nothing: keep the current settings and detect the rest
-  --help, -h    show this help
+  doctor            check this host and offer to fix each problem; nothing is changed without your "y"
+  --engine <name>   use Podman or Docker instead of asking
+  --runtime <name>  use this Docker runtime instead of asking (an NVIDIA GPU always uses "nvidia")
+  --gpu <type>      use this GPU setting instead of asking
+  --yes, -y         ask nothing: keep the current settings and detect the rest
+  --help, -h        show this help
 USAGE
 }
 
@@ -86,14 +89,47 @@ env_set() {
 # Detection
 #------------------------------------------------------------------------------
 
+has() { command -v "$1" > /dev/null 2>&1; }
+
+# Not the "docker" command that some distributions make out of Podman
+has_docker() { has docker && ! docker --version 2>/dev/null | grep -qi podman; }
+
+# Podman when both are there, or neither
+detect_engine() { if ! has podman && has_docker; then echo docker; else echo podman; fi; }
+
+# The names of Docker's runtimes, one per line. When the daemon can't be asked: the ones that are installed.
+docker_runtimes() {
+  docker info --format '{{range $name, $_ := .Runtimes}}{{println $name}}{{end}}' 2>/dev/null | grep . && return 0
+  echo runc
+  ! has sysbox-runc || echo sysbox-runc
+  ! has nvidia-container-runtime || echo nvidia
+}
+has_runtime() { docker_runtimes | grep -qx "$1"; }
+
+# The AppArmor profile for the container. Ubuntu blocks user namespaces for what runs without one, but comes with one
+# for Podman that only allows them.
+docker_apparmor() {
+  case $(docker info --format '{{.SecurityOptions}}' 2>/dev/null) in
+    *name=apparmor*) if [ -e /etc/apparmor.d/podman ]; then echo podman; return; fi ;;
+  esac
+  echo unconfined
+}
+
+# use_engine NAME: sets $engine, and $compose for the messages
+use_engine() { engine=$1; if [ "$engine" = docker ]; then compose='docker compose'; else compose=podman-compose; fi; }
+
 detect_gpu() {
   if [ -e /proc/driver/nvidia/version ]; then echo nvidia; return; fi
   if [ -e /dev/kfd ] && grep -qs 0x1002 /sys/class/drm/card*/device/vendor; then echo amd; return; fi
   echo none
 }
 
-# The computer's memory in GiB, rounded down (empty if unknown)
-total_memory() { awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null || true; }
+# The computer's memory in GiB, rounded down (empty if unknown). Docker Desktop has only a part of it.
+total_memory() {
+  if [ -r /proc/meminfo ]; then awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo
+  elif [ "$engine" = docker ]; then docker info --format '{{.MemTotal}}' 2>/dev/null | awk '$1 > 0 { print int($1 / 1073741824) }'
+  fi
+}
 
 # in_mib SIZE: 16g -> 16384
 in_mib() { case $1 in *g) echo $((${1%g} * 1024)) ;; *m) echo "${1%m}" ;; esac; }
@@ -207,7 +243,7 @@ ask_yn() {
 
 problem() { why=$1; fix=${2:-}; note=${3:-}; optional=${4:-}; return 1; }
 
-has() { command -v "$1" > /dev/null 2>&1; }
+#--- Podman
 
 check_packages() {
   missing=
@@ -280,7 +316,61 @@ $restart"
   fi
 }
 
-# Rootless Podman drops your extra groups, so access through the render, video or kvm group is not enough.
+#--- Docker
+
+check_docker() {
+  has_docker || { problem "Docker is not installed: see https://docs.docker.com/engine/install, or run ./setup.sh and choose Podman."; return 1; }
+  if ! message=$(docker info --format '{{.ServerVersion}}' 2>&1); then
+    case $message in
+      *"permission denied"*) problem "You may not use Docker: add yourself to the docker group, then log out and in again. That group gives full control of this host." ;;
+      *) if [ "$(uname -s)" = Linux ] && has systemctl; then problem "Docker is not running." "sudo systemctl enable --now docker"
+         else problem "Docker is not running: start Docker Desktop."; fi ;;
+    esac
+    return 1
+  fi
+  docker compose version > /dev/null 2>&1 || problem "The compose plugin for Docker is missing (docker-compose-plugin, or docker-compose-v2 in Ubuntu's own packages)."
+}
+
+# Files in ./data would get an id that isn't yours, as Docker has no keep-id.
+check_docker_rootless() {
+  case $(docker info --format '{{.SecurityOptions}}' 2>/dev/null) in
+    *name=rootless*|*name=userns*) problem "Docker runs rootless or with userns-remap. The container can't share files with you then: use Docker without it, Sysbox, or Podman." ;;
+  esac
+}
+
+check_runtime() {
+  ! has_runtime "$runtime" || return 0
+  case $runtime in
+    nvidia)
+      if has nvidia-ctk; then
+        problem "Docker doesn't know the NVIDIA runtime yet." "sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker" "Restarts Docker, and with that every container."
+      else problem "The NVIDIA Container Toolkit is not installed: see 'NVIDIA' in README.md."; fi ;;
+    *) problem "Docker has no runtime called $runtime. Install it, or run ./setup.sh and choose another." ;;
+  esac
+}
+
+check_nvidia_driver() {
+  [ -e /proc/driver/nvidia/version ] || problem "The NVIDIA driver is not loaded. Install it with your distribution's tools and restart."
+}
+
+check_docker_cpus() {
+  have=$(docker info --format '{{.NCPU}}' 2>/dev/null) || return 0
+  limit=$(env_get CPU_LIMIT)
+  if [ -z "$limit" ] || [ "${have:-0}" = 0 ] || awk "BEGIN { exit !($limit <= $have) }"; then return 0; fi
+  problem "CPU_LIMIT is $limit, but Docker has only $have CPUs, so the container can't start with it. Run ./setup.sh to change it."
+}
+
+check_docker_boot() {
+  has systemctl && systemctl cat docker.service > /dev/null 2>&1 || return 0
+  ! systemctl is-enabled docker.service > /dev/null 2>&1 || return 0
+  problem "The container does not start when this host boots." "sudo systemctl enable docker.service" "" 1
+}
+
+#--- Both
+
+# Rootless Podman drops your extra groups, and Sysbox doesn't know them, so access through the render, video or kvm
+# group is not enough.
 open_to_all() { case $(ls -ldL "$1" 2>/dev/null) in c??????rw*) return 0 ;; *) return 1 ;; esac; }
 
 # check_device DEVICE [OPTIONAL]
@@ -338,15 +428,26 @@ check_boot() {
 
 # host_checks HANDLER: run the handler with every check that applies to $gpu and $kvm
 host_checks() {
-  if [ "$(uname -s)" != Linux ]; then
-    not_linux() { problem "This is not Linux. The compose file is written for rootless Podman on a Linux host."; }
-    "$1" not_linux; return 0
-  fi
-  "$1" check_packages
-  "$1" check_subids
-  "$1" check_limits
   "$1" check_sessions_dir
-  if [ "$gpu" = nvidia ]; then "$1" check_nvidia; "$1" check_nvidia_format; fi
+  if [ "$engine" = docker ]; then
+    "$1" check_docker
+    if docker info > /dev/null 2>&1; then
+      "$1" check_runtime
+      [ "$runtime" = sysbox-runc ] || "$1" check_docker_rootless
+      "$1" check_docker_cpus
+    fi
+    [ "$(uname -s)" = Linux ] || return 0
+    [ "$gpu" != nvidia ] || "$1" check_nvidia_driver
+  else
+    if [ "$(uname -s)" != Linux ]; then
+      not_linux() { problem "This is not Linux, where only Docker is supported. Run ./setup.sh --engine docker."; }
+      "$1" not_linux; return 0
+    fi
+    "$1" check_packages
+    "$1" check_subids
+    "$1" check_limits
+    if [ "$gpu" = nvidia ]; then "$1" check_nvidia; "$1" check_nvidia_format; fi
+  fi
   if [ "$gpu" = amd ]; then
     "$1" check_device /dev/kfd
     for d in /dev/dri/renderD*; do "$1" check_device "$d"; done
@@ -399,16 +500,23 @@ treat() {
 doctor() {
   [ -f "$OVERRIDE" ] || echo "No $OVERRIDE yet: checking for the hardware found here. Run ./setup.sh to choose."
   gpu=${old_gpu:-$(detect_gpu)}
-  echo "Checking this host (GPU: $gpu, KVM: $([ -n "$kvm" ] && echo yes || echo no))"
+  use_engine "${old_engine:-$(detect_engine)}"
+  runtime=$old_runtime
+  if [ "$engine" = docker ] && [ -z "$runtime" ]; then
+    if [ "$gpu" = nvidia ]; then runtime=nvidia; elif has_runtime sysbox-runc; then runtime=sysbox-runc; else runtime=runc; fi
+  fi
+  echo "Checking this host ($engine${runtime:+ with $runtime}, GPU: $gpu, KVM: $([ -n "$kvm" ] && echo yes || echo no))"
   [ -t 0 ] || echo "Not running in a terminal, so this only lists the problems."
   host_checks treat
-  [ "$(uname -s)" != Linux ] || treat check_boot
+  if [ "$engine" = docker ]; then treat check_docker_boot
+  elif [ "$(uname -s)" = Linux ]; then treat check_boot
+  fi
   echo
   if [ "$left" = 0 ]; then echo "No problems left that keep the container from working."
   else echo "Problems left: $left. Run ./setup.sh doctor again once they are solved."
   fi
   if [ -z "$kvm" ] && open_to_all /dev/kvm; then echo "/dev/kvm is usable but not passed in: run ./setup.sh to change that."; fi
-  if [ "$fixed" != 0 ]; then echo "If the container is running, recreate it: podman-compose down && podman-compose up -d"; fi
+  if [ "$fixed" != 0 ]; then echo "If the container is running, recreate it: $compose down && $compose up -d"; fi
   [ "$left" = 0 ]
 }
 
@@ -416,7 +524,7 @@ doctor() {
 # Main
 #------------------------------------------------------------------------------
 
-gpu=
+gpu=; engine=; runtime=
 assume_yes=0
 mode=setup
 if [ "${1:-}" = doctor ]; then
@@ -427,6 +535,10 @@ while [ $# -gt 0 ]; do
   case $1 in
     --gpu)     [ $# -ge 2 ] || die "--gpu needs a value: nvidia, amd or none"; gpu=$2; shift ;;
     --gpu=*)   gpu=${1#*=} ;;
+    --engine)    [ $# -ge 2 ] || die "--engine needs a value: podman or docker"; engine=$2; shift ;;
+    --engine=*)  engine=${1#*=} ;;
+    --runtime)   [ $# -ge 2 ] || die "--runtime needs a value: runc or sysbox-runc"; runtime=$2; shift ;;
+    --runtime=*) runtime=${1#*=} ;;
     -y|--yes)  assume_yes=1 ;;
     -h|--help) usage; exit 0 ;;
     *)         usage >&2; exit 2 ;;
@@ -434,6 +546,15 @@ while [ $# -gt 0 ]; do
   shift
 done
 case $gpu in ''|nvidia|amd|none) ;; *) die "unknown GPU '$gpu': use nvidia, amd or none" ;; esac
+case $engine in ''|podman|docker) ;; *) die "unknown engine '$engine': use podman or docker" ;; esac
+case $runtime in
+  ''|runc|sysbox-runc) ;;
+  nvidia) runtime= ;;   # goes with the GPU
+  sysbox) runtime=sysbox-runc ;;
+  *) die "unknown runtime '$runtime': use runc or sysbox-runc" ;;
+esac
+[ "$runtime" != sysbox-runc ] || [ "$gpu" != nvidia ] || die "an NVIDIA GPU needs Docker's nvidia runtime, so it can't be combined with Sysbox"
+[ -z "$runtime" ] || [ "$engine" != podman ] || die "--runtime is only for Docker"
 
 cd "$(dirname "$0")"
 [ "$(id -u)" != 0 ] || die "run this as the user that will run the container, not as root"
@@ -448,11 +569,14 @@ first_run=0
 # The previous choice of devices, else what this host has and a container can use
 kvm=
 open_to_all /dev/kvm && kvm=1
-old_gpu=
+old_gpu=; old_engine=; old_runtime=
 if [ -f "$OVERRIDE" ]; then
+  # Older files don't name Podman, so without it they say nothing.
+  old_runtime=$(sed -n 's/^ *runtime: *//p' "$OVERRIDE")
+  if [ -n "$old_runtime" ]; then old_engine=docker; elif has podman; then old_engine=podman; fi
   kvm=
   grep -q '^ *- */dev/kvm' "$OVERRIDE" && kvm=1
-  if   grep -q '^ *- *"*nvidia.com/gpu' "$OVERRIDE"; then old_gpu=nvidia
+  if   [ "$old_runtime" = nvidia ] || grep -q '^ *- *"*nvidia.com/gpu' "$OVERRIDE"; then old_gpu=nvidia
   elif grep -q '^ *- */dev/kfd' "$OVERRIDE";         then old_gpu=amd
   else old_gpu=none
   fi
@@ -462,13 +586,43 @@ if [ "$mode" = doctor ]; then
   if doctor; then exit 0; else exit 1; fi
 fi
 
+echo "== Container engine"
+if [ -z "$engine" ]; then
+  default=${old_engine:-$(detect_engine)}
+  [ -z "$runtime" ] || default=docker   # --runtime is only for Docker
+  if has podman && has_docker; then
+    while :; do
+      ask "Engine to use: podman or docker" "$default"
+      case $answer in podman|docker) engine=$answer; break ;; esac
+      echo "  please answer podman or docker"
+    done
+  else
+    engine=$default
+    echo "Using $engine."
+  fi
+fi
+use_engine "$engine"
+
 echo "== Hardware"
+[ "$(uname -s)" = Linux ] || gpu=${gpu:-none}   # Docker Desktop can't pass one in on other systems
 if [ -z "$gpu" ]; then
   while :; do
     ask "GPU to use: nvidia, amd or none" "${old_gpu:-$(detect_gpu)}"
     case $answer in nvidia|amd|none) gpu=$answer; break ;; esac
     echo "  please answer nvidia, amd or none"
   done
+fi
+if [ "$engine" = podman ]; then
+  runtime=
+elif [ "$gpu" = nvidia ]; then
+  runtime=nvidia
+elif [ -z "$runtime" ]; then
+  runtime=runc
+  if [ "$old_runtime" = sysbox-runc ] || has_runtime sysbox-runc; then
+    sysbox_default=1; [ "$old_runtime" != runc ] || sysbox_default=
+    ask_yn "Use the Sysbox runtime? It isolates better than runc, and can run a Docker daemon in the container." "$sysbox_default"
+    [ -z "$answer" ] || runtime=sysbox-runc
+  fi
 fi
 rocm=
 if [ "$gpu" = amd ]; then
@@ -497,6 +651,13 @@ while :; do
   [ "$assume_yes" = 0 ] || die "ENABLE_CLAUDE, ENABLE_OPENCODE, ENABLE_ORCA and ENABLE_SSH are all off in $ENV_FILE: the container would not start"
   echo "  at least one of the four is needed"
 done
+docker=$(env_get ENABLE_DOCKER)
+if [ "$runtime" = sysbox-runc ]; then
+  [ "$old_runtime" = sysbox-runc ] || docker=1
+  ask_yn "Start a Docker daemon in the container? Without it, agents can't run containers with Sysbox 0.7.2." "$docker"; docker=$answer
+elif [ "$old_runtime" = sysbox-runc ]; then
+  docker=
+fi
 ssh_port=$(env_get SSH_PORT); ssh_keys=$(env_get SSH_AUTHORIZED_KEYS)
 # Only offered once: later, an empty list may be on purpose.
 [ "$first_run" = 0 ] || ssh_keys=$(detect_ssh_key)
@@ -553,6 +714,7 @@ save ENABLE_CLAUDE "$claude"
 save ENABLE_OPENCODE "$opencode"
 save ENABLE_ORCA "$orca"
 save ENABLE_SSH "$ssh"
+save ENABLE_DOCKER "$docker"
 [ -z "$ssh_port" ] || save SSH_PORT "$ssh_port"
 save SSH_AUTHORIZED_KEYS "$ssh_keys"
 save RUNNERS "$runners"
@@ -574,16 +736,36 @@ if [ -n "$opencode" ] && [ -z "$(env_get OPENCODE_SERVER_PASSWORD)" ]; then
   save OPENCODE_SERVER_PASSWORD "$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | dd bs=1 count=32 2>/dev/null)"
 fi
 
+# The parts that this host needs, as one file. Their lists are joined under one key, as YAML has no room for two.
+set --
+if [ "$engine" = docker ]; then set -- "$@" docker-compose.docker.yml; fi
+case $runtime in
+  sysbox-runc) set -- "$@" docker-compose.sysbox.yml ;;
+  nvidia)      set -- "$@" docker-compose.docker-nvidia.yml ;;
+esac
+if [ "$gpu" = amd ]; then set -- "$@" docker-compose.amd.yml; fi
+if [ "$gpu" = amd ] && [ "$runtime" = sysbox-runc ]; then set -- "$@" docker-compose.sysbox-amd.yml; fi
+if [ "$gpu" = nvidia ] && [ "$engine" = podman ]; then set -- "$@" docker-compose.nvidia.yml; fi
+if [ -n "$kvm" ]; then set -- "$@" docker-compose.kvm.yml; fi
+if [ -n "$tmp_size" ]; then set -- "$@" docker-compose.tmpfs.yml; fi
 {
-  echo "$MARKER: run it again to change this (GPU: $gpu)."
-  if [ "$gpu" = none ] && [ -z "$kvm$tmp_size" ]; then
+  echo "$MARKER: run it again to change this ($engine, GPU: $gpu)."
+  if [ $# = 0 ]; then
     echo 'services: {}'
   else
     printf 'services:\n  code:\n'
-    if [ "$gpu" != none ] || [ -n "$kvm" ]; then echo '    devices:'; fi
-    [ "$gpu" = none ] || grep '^ *- ' "docker-compose.$gpu.yml"
-    [ -z "$kvm" ] || grep '^ *- ' docker-compose.kvm.yml
-    [ -z "$tmp_size" ] || sed -n '/^    tmpfs:/,$p' docker-compose.tmpfs.yml
+    [ -z "$runtime" ] || echo "    runtime: $runtime"
+    awk '
+      /^ *(#|$)/        { next }
+      /^[a-z]/          { top = $1; next }
+      top == "volumes:" { volumes = volumes $0 "\n"; next }
+      /^  [a-z]/        { next }
+      /^    [a-z]/      { key = $1; if (!(key in lines)) { order[++n] = key; lines[key] = $0 "\n" }; next }
+                        { lines[key] = lines[key] $0 "\n" }
+      END {
+        for (i = 1; i <= n; i++) printf "%s", lines[order[i]]
+        if (volumes) printf "\nvolumes:\n%s", volumes
+      }' "$@" | if [ "$engine" = docker ]; then sed "s/apparmor=.*/apparmor=$(docker_apparmor)/"; else cat; fi
   fi
 } > "$OVERRIDE.tmp"
 chmod 644 "$OVERRIDE.tmp"
@@ -599,8 +781,8 @@ mv "$ENV_TMP" "$ENV_FILE"
 (umask 022; mkdir -p data/code/shared)
 
 echo
-echo "Wrote $ENV_FILE and $OVERRIDE (GPU: $gpu, KVM: $([ -n "$kvm" ] && echo yes || echo no))."
-echo "Limits: ${cpus:-all} CPUs, ${memory:-all} memory. /tmp: ${tmp_size:-on disk}${tmp_size:+ in memory}. Sessions: ${sessions:-Podman volume}."
+echo "Wrote $ENV_FILE and $OVERRIDE ($engine${runtime:+ with $runtime}, GPU: $gpu, KVM: $([ -n "$kvm" ] && echo yes || echo no))."
+echo "Limits: ${cpus:-all} CPUs, ${memory:-all} memory. /tmp: ${tmp_size:-on disk}${tmp_size:+ in memory}. Sessions: ${sessions:-in a volume}."
 [ -z "$backup" ] || echo "Your previous $OVERRIDE is now $backup."
 [ "$first_run" = 1 ] || [ "$sessions" = "$old_sessions" ] || echo "Existing sessions stay where they were: see 'Sessions on another disk' in README.md."
 [ -z "$new_password" ] || echo "Generated an OpenCode password: see OPENCODE_SERVER_PASSWORD in $ENV_FILE."
@@ -612,11 +794,11 @@ fi
 if [ -n "$runners" ]; then echo "Runners: $runners. Each has to accept this container's key: see 'Runners' in README.md."; fi
 
 host_checks report
-[ "$problems" = 0 ] || [ "$(uname -s)" != Linux ] || echo "To go through them and fix what can be fixed: ./setup.sh doctor"
+[ "$problems" = 0 ] || echo "To go through them and fix what can be fixed: ./setup.sh doctor"
 
-cat <<'NEXT'
+cat <<NEXT
 
 Next:
-  podman-compose build
-  podman-compose up -d
+  $compose build
+  $compose up -d
 NEXT

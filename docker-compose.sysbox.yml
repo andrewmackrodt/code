@@ -1,0 +1,8 @@
+# Docker's Sysbox runtime: a user namespace of its own, in which a Docker daemon can run (ENABLE_DOCKER).
+services:
+  code:
+    volumes:
+      - code_docker:/var/lib/docker
+
+volumes:
+  code_docker:

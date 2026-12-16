@@ -49,7 +49,7 @@ tell the user to run `gh auth login` inside the container. Never ask for tokens 
 write tokens into files. Git identity is preconfigured.
 
 # Environment
-- Sandboxed container (rootless Podman); only /workspace/shared is visible from the host.
+- Sandboxed container; only /workspace/shared is visible from the host.
 - The hardware depends on the host, so check it: `nproc`, `free -h`. Memory limit:
   `cat /sys/fs/cgroup/memory.max` (`max` = none set). Don't compare timings with other machines.
 - /tmp may be in memory (`findmnt /tmp` shows a tmpfs): its files use up memory and its size is limited. Keep build
@@ -59,8 +59,8 @@ write tokens into files. Git identity is preconfigured.
   $ANDROID_NDK_HOME). Anything installed outside /home/dev and /workspace is lost when the container is recreated.
 - There may be no GPU. Check with `vulkaninfo --summary` (`llvmpipe` = software rendering), `nvidia-smi`
   (NVIDIA) or `rocminfo` (AMD, only in images built with ROCm).
-- Containers run with rootless Podman; `docker` runs Podman (no daemon) unless a dockerd is running
-  here. They share this container's network and have no GPU.
+- Run containers with `docker`. It is rootless Podman (no daemon), or the real Docker if a dockerd is running here
+  (`pgrep dockerd`); then `podman` itself may not work. Podman's containers share this container's network. None have a GPU.
 - Playwright runs Chromium locally. Check that the GPU is in use before trusting a WebGL/WebGPU run (it can
   fall back to software rendering silently). One Chromium build is installed; if the project's Playwright version
   wants another: `npx playwright install chromium`.
