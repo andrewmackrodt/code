@@ -116,7 +116,7 @@ if [ "$(id -u)" = 0 ]; then
   # Once, before the services: two of them writing ~/.gitconfig at the same time would collide.
   setpriv --reuid "$RC_USER" --regid "$RC_USER" --init-groups env HOME="$RC_HOME" USER="$RC_USER" bash "$0" gitsetup
 
-  # Orca keeps its projects and worktrees in ~/orca. Put that next to the sessions, which can be on a larger disk.
+  # Orca keeps its projects and worktrees in ~/orca. Put that next to the sessions, in their volume.
   # A dot folder, so that the session command leaves it alone.
   if enabled "${ENABLE_ORCA:-}" && [ ! -e "$RC_HOME/orca" ] && [ ! -L "$RC_HOME/orca" ]; then
     ln -s /workspace/sessions/.orca "$RC_HOME/orca" && chown -h "$RC_USER:$RC_USER" "$RC_HOME/orca"

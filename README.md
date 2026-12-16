@@ -153,7 +153,7 @@ the host.
   on user namespaces. Without it, Codex can only run commands with `codex --sandbox danger-full-access`, which leaves the
   container as the only barrier.
 - **Docker Desktop**: no GPU and no KVM. The container gets at most the CPUs and memory in Docker Desktop's settings, so raise
-  those for large builds. Keep sessions in their volume, as folders of the Mac are much slower.
+  those for large builds.
 - **Firewall**: on Linux, ports that Docker publishes are not filtered by `ufw`. The SSH port is open to your network unless you set
   `SSH_PORT=127.0.0.1:2222`.
 - **Rootless Docker** and `userns-remap` are not supported, as files in `./data` would get another owner.
@@ -169,7 +169,6 @@ Podman and Docker each have their own images and volumes, so logins and sessions
 | `CPU_LIMIT` | `8` or `1.5` | The container can use every CPU |
 | `MEMORY_LIMIT` | `32g` | The container can use all memory |
 | `TMP_SIZE` | `16g` | `/tmp` is on disk |
-| `SESSIONS_DIR` | `/mnt/fast/sessions` | Sessions are in a volume |
 
 **`/tmp` in memory** speeds up work that writes many scratch files, most of all on a hard disk. `TMP_SIZE` is a
 maximum: memory is only used for the files that are there. They count towards `MEMORY_LIMIT` and are gone when the
@@ -185,17 +184,6 @@ Delegate=cpu cpuset io memory pids
 
 Then restart the host.
 
-#### Sessions on another disk
-
-Build folders can take many gigabytes per session. To keep sessions on a large or fast disk, create a folder there that
-belongs to the user running the container, and give its path to `setup.sh`. Make sure that the disk is mounted at boot.
-
-Existing sessions are not moved. To take them along, copy them while the container runs with the old setting:
-
-```bash
-podman exec code tar -C /workspace/sessions -cf - . | tar -C /mnt/fast/sessions -xf -
-```
-
 ### Host problems
 
 `./setup.sh doctor` checks the host for the hardware you chose. For each problem it shows the cause, the exact commands
@@ -210,7 +198,6 @@ checks again after each fix. It can run at any time, and only lists the problems
 | Missing Podman packages on Ubuntu and Debian | A missing Docker, compose plugin or Sysbox, or no access to Docker |
 | Docker that is not running, or doesn't know the NVIDIA runtime | More CPUs than Docker has |
 | Starting the container at boot | CPU or memory limits that your user may not set |
-| | A `SESSIONS_DIR` that is missing or not writable |
 
 ### Build arguments
 

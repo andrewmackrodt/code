@@ -516,6 +516,10 @@ COPY --chmod=644 cargo-config.toml /.cargo/config.toml
 # variable, because that would override the linker that a project sets for itself.
 RUN printf '\n[target.aarch64-linux-android]\nlinker = "%s"\n' "$CC_aarch64_linux_android" >> /.cargo/config.toml
 
+# Temporary: an older version of this container had these two folders here, and conversations, git worktrees and scripts
+# from it still name the old paths. Remove the links once nothing does.
+RUN ln -s /workspace/sessions /sessions && ln -s /workspace/shared /shared
+
 WORKDIR /workspace
 
 # tini is PID 1, so orphaned processes (headless Chrome, npm, ...) are reaped instead of piling up as

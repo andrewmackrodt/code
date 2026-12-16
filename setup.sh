@@ -168,13 +168,6 @@ is_runners() {
     | grep -qvxE '[A-Za-z0-9][A-Za-z0-9._-]*=([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?'
 }
 
-is_folder() {
-  why="give an absolute path, with only letters, digits and . _ - /"
-  case $1 in *[!A-Za-z0-9._/-]*) return 1 ;; /*) ;; *) return 1 ;; esac
-  why="the folder has to exist and be writable by $(id -un)"
-  [ -d "$1" ] && [ -w "$1" ]
-}
-
 detect_tz() {
   if [ -n "${TZ:-}" ]; then echo "${TZ#:}"
   elif [ -L /etc/localtime ]; then readlink /etc/localtime | sed -n 's#.*/zoneinfo/##p'
@@ -408,12 +401,6 @@ check_limits() {
   problem "This host doesn't let your user set a $missing limit, so the container can't start with one: see 'Resources' in README.md, or run ./setup.sh and answer none."
 }
 
-check_sessions_dir() {
-  dir=$(env_get SESSIONS_DIR)
-  if [ -z "$dir" ] || { [ -d "$dir" ] && [ -w "$dir" ]; }; then return 0; fi
-  problem "SESSIONS_DIR ($dir) is not a folder that you can write to. Check that its disk is mounted, or run ./setup.sh and choose another."
-}
-
 check_boot() {
   has loginctl && systemctl --user cat podman-restart.service > /dev/null 2>&1 || return 0
   commands=
@@ -428,7 +415,6 @@ check_boot() {
 
 # host_checks HANDLER: run the handler with every check that applies to $gpu and $kvm
 host_checks() {
-  "$1" check_sessions_dir
   if [ "$engine" = docker ]; then
     "$1" check_docker
     if docker info > /dev/null 2>&1; then
@@ -686,8 +672,6 @@ while :; do
   [ "$assume_yes" = 0 ] || die "TMP_SIZE ($tmp_size) has to be smaller than MEMORY_LIMIT ($memory), which includes it"
   echo "  it has to be smaller than the memory limit ($memory), which includes it"
 done
-old_sessions=$(env_get SESSIONS_DIR)
-ask_limit "Host folder for session clones, e.g. /mnt/fast/sessions" "$old_sessions" is_folder; sessions=$answer
 
 echo "== Identity"
 host=$(hostname 2>/dev/null || uname -n)
@@ -721,7 +705,6 @@ save RUNNERS "$runners"
 save CPU_LIMIT "$cpus"
 save MEMORY_LIMIT "$memory"
 save TMP_SIZE "$tmp_size"
-save SESSIONS_DIR "$sessions"
 save ROCM "${rocm:-0}"
 save KISAK_PPA "${kisak:-0}"
 if [ "$gpu" = amd ] && command -v getent > /dev/null; then   # for GPU_GROUPS=1
@@ -782,9 +765,8 @@ mv "$ENV_TMP" "$ENV_FILE"
 
 echo
 echo "Wrote $ENV_FILE and $OVERRIDE ($engine${runtime:+ with $runtime}, GPU: $gpu, KVM: $([ -n "$kvm" ] && echo yes || echo no))."
-echo "Limits: ${cpus:-all} CPUs, ${memory:-all} memory. /tmp: ${tmp_size:-on disk}${tmp_size:+ in memory}. Sessions: ${sessions:-in a volume}."
+echo "Limits: ${cpus:-all} CPUs, ${memory:-all} memory. /tmp: ${tmp_size:-on disk}${tmp_size:+ in memory}."
 [ -z "$backup" ] || echo "Your previous $OVERRIDE is now $backup."
-[ "$first_run" = 1 ] || [ "$sessions" = "$old_sessions" ] || echo "Existing sessions stay where they were: see 'Sessions on another disk' in README.md."
 [ -z "$new_password" ] || echo "Generated an OpenCode password: see OPENCODE_SERVER_PASSWORD in $ENV_FILE."
 if [ -n "$ssh" ]; then
   if [ -n "$ssh_keys" ]; then echo "SSH login on port $ssh_port is allowed for: $ssh_keys"
