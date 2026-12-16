@@ -3,7 +3,8 @@
 A development container for coding agents. It runs [Claude Code](https://code.claude.com/docs) as a Remote
 Control host, an [OpenCode](https://opencode.ai) server, or both, so you can start and follow sessions from
 another device while the work happens in a sandbox on your own machine. It can also run as a plain SSH host, with
-neither of them started.
+neither of them started. The [Codex](https://developers.openai.com/codex/cli) and
+[Antigravity](https://antigravity.google/docs/cli) CLIs are installed too, to use in a terminal.
 
 - **Runs on any Linux host**, with an NVIDIA GPU, an AMD GPU or none. GPU runtimes are only installed on request.
 - **One clone per session**, so parallel agents don't share a working tree.
@@ -60,8 +61,18 @@ Docker can build the image but can't start this compose file: `userns_mode: keep
    ```
 
    ```bash
+   podman exec -it -u dev code codex login --device-auth
+   ```
+
+   ```bash
+   podman exec -it -u dev code agy login --no-browser
+   ```
+
+   ```bash
    podman exec -it -u dev code gh auth login
    ```
+
+   Codex needs device code login to be turned on first, in ChatGPT's security settings.
 
 5. For Remote Control, trust the workspace once. Start Claude Code in the container, accept the question about trusting `/workspace`,
    then leave with `/exit`. Remote Control refuses to run in a directory you haven't trusted.
@@ -168,6 +179,7 @@ Set these in `.env`.
 | `NODE_MAJOR` | `26` | Node.js major version |
 | `CLAUDE_CODE_VERSION` | `latest` | npm tag or exact version |
 | `OPEN_CODE_VERSION` | `latest` | npm tag or exact version, 2.x only |
+| `CODEX_VERSION` | `latest` | npm tag or exact version |
 
 The [Dockerfile](contexts/code/Dockerfile) pins the versions of everything that doesn't come from Ubuntu, such as
 Blender and the [toolchains](#toolchains). Change them there.
@@ -266,6 +278,12 @@ makes a new password at every start and prints it in the log (`podman logs code`
 ssh -p 2222 dev@localhost
 ```
 
+**Codex and Antigravity** have no service. Start `codex` or `agy` in a shell in the container, over SSH or with:
+
+```bash
+podman exec -it -u dev -w /workspace code codex
+```
+
 ### Sessions
 
 Agents start in `/workspace` and are told by [workspace-CLAUDE.md](contexts/code/workspace-CLAUDE.md) to work in a
@@ -295,13 +313,14 @@ little more space than its working files, which are never shared. You can delete
 | `/home/dev/.local/share/containers` | Volume `code_containers` | Images and containers of the inner Podman |
 | `/etc/ssh/keys` | Volume `code_ssh` | SSH host keys |
 
-Both agents use `/workspace` as their project directory, so they can read and share files from either folder without
+The services use `/workspace` as their project directory, so they can read and share files from either folder without
 extra permissions. Files placed directly in `/workspace` are lost when the container is recreated.
 
 `podman-compose down` keeps the volumes; `podman-compose down -v` deletes them.
 
-At every start, `~/.claude/CLAUDE.md` in the container is replaced by the copy in the image. Edit
-`workspace-CLAUDE.md` and rebuild to change it.
+At every start, the agents' instructions in the container are replaced by the copy in the image. Edit
+`workspace-CLAUDE.md` and rebuild to change them. They are in `~/.claude/CLAUDE.md` (Claude Code and OpenCode),
+`~/.codex/AGENTS.md` and `~/.gemini/AGENTS.md` (Antigravity).
 
 ### What you can build
 
@@ -355,8 +374,9 @@ There are no signing keys in the image, so release builds for Android come out u
 
 ### Updating
 
-Claude Code and OpenCode are part of the image, so update them by rebuilding. Every build looks up `latest`, and installs
-the agents again only when there is a new release. Set exact versions in `.env` to stay on those.
+The agents are part of the image, so update them by rebuilding. Every build looks up `latest`, and installs the agents
+again only when there is a new release. Set exact versions in `.env` to stay on those. Antigravity can't be held back:
+Google only publishes the newest release.
 
 ```bash
 podman-compose build

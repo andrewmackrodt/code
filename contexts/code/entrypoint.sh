@@ -20,8 +20,8 @@
 #      RC_DIR RC_NAME RC_SPAWN RC_CAPACITY RC_PERMISSION_MODE  (Claude host)
 #      RC_AUTORESUME=0  skip the resume step
 #      RC_AUTORESUME_SESSIONS  ids to resume (else ~/.claude/rc-autoresume.list)
-#      RC_CLAUDE_MD_OVERWRITE=1  replace ~/.claude/CLAUDE.md from the image on every boot
-#                       (default: only seed it when missing)
+#      RC_CLAUDE_MD_OVERWRITE=1  replace the agents' instructions (~/.claude/CLAUDE.md, ~/.codex/AGENTS.md,
+#                       ~/.gemini/AGENTS.md) from the image on every boot (default: only seed them when missing)
 #      RC_LOG           file for the host TUI output (default /var/log/claude-rc.log)
 set -u
 
@@ -52,7 +52,7 @@ if [ "$(id -u)" = 0 ]; then
     # sshd does not pass the container's environment on, so give its sessions the variables they need.
     ssh_env="XDG_RUNTIME_DIR=/run/user/$RC_UID"
     for name in PATH TZ PLAYWRIGHT_BROWSERS_PATH RUSTUP_HOME JAVA_HOME ANDROID_HOME ANDROID_NDK_HOME NDK_HOME \
-                CC_aarch64_linux_android AR_aarch64_linux_android; do
+                CC_aarch64_linux_android AR_aarch64_linux_android AGY_CLI_DISABLE_AUTO_UPDATE; do
       [ -z "${!name:-}" ] || ssh_env="$ssh_env $name=${!name}"
     done
     echo "SetEnv $ssh_env" > /etc/ssh/sshd_config.d/20-env.conf
@@ -61,14 +61,16 @@ if [ "$(id -u)" = 0 ]; then
   # A tmpfs on /tmp hides the folder that the image made for OpenCode.
   install -d -o "$RC_USER" -g "$RC_USER" /tmp/opencode
 
-  # Seed the workspace CLAUDE.md into the home volume when it is missing. With
-  # RC_CLAUDE_MD_OVERWRITE=1 the image copy replaces the home copy on every boot.
-  # OpenCode reads the same file, unless ~/.config/opencode/AGENTS.md exists.
+  # Seed the workspace instructions into the home volume where they are missing. With
+  # RC_CLAUDE_MD_OVERWRITE=1 the image copy replaces the home copies on every boot.
+  # .claude: Claude Code, and OpenCode unless ~/.config/opencode/AGENTS.md exists. .codex: Codex. .gemini: Antigravity.
   if [ -f /etc/claude-workspace/CLAUDE.md ]; then
-    if [ ! -e "$RC_HOME/.claude/CLAUDE.md" ] || [ "${RC_CLAUDE_MD_OVERWRITE:-0}" = 1 ]; then
-      install -d -o "$RC_USER" -g "$RC_USER" "$RC_HOME/.claude"
-      install -o "$RC_USER" -g "$RC_USER" -m 644 /etc/claude-workspace/CLAUDE.md "$RC_HOME/.claude/CLAUDE.md"
-    fi
+    for file in .claude/CLAUDE.md .codex/AGENTS.md .gemini/AGENTS.md; do
+      if [ ! -e "$RC_HOME/$file" ] || [ "${RC_CLAUDE_MD_OVERWRITE:-0}" = 1 ]; then
+        install -d -o "$RC_USER" -g "$RC_USER" "$RC_HOME/${file%/*}"
+        install -o "$RC_USER" -g "$RC_USER" -m 644 /etc/claude-workspace/CLAUDE.md "$RC_HOME/$file"
+      fi
+    done
   fi
 
   # Bypass mode otherwise asks for a one-time confirmation that nobody can answer here.

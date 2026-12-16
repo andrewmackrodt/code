@@ -17,6 +17,7 @@ services:
       context: contexts/code
       args:
         CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-latest}
+        CODEX_VERSION: ${CODEX_VERSION:-latest}
         GPU_GROUPS: ${GPU_GROUPS:-0}
         KISAK_PPA: ${KISAK_PPA:-0}
         NODE_MAJOR: ${NODE_MAJOR:-26}
@@ -54,7 +55,7 @@ services:
       - OPENCODE_SERVER_PASSWORD=${OPENCODE_SERVER_PASSWORD:-}
       - RC_CAPACITY=8
       - RC_CLAUDE_MD_OVERWRITE=1
-      # both agents start here: sessions/ and shared/ have to be inside their project directory
+      # the agents start here: sessions/ and shared/ have to be inside their project directory
       - RC_DIR=/workspace
       - RC_NAME=${RC_NAME:-docker}
       - RC_PERMISSION_MODE=auto

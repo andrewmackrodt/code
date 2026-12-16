@@ -1,4 +1,5 @@
-# Claude Code / OpenCode development container. Builds on amd64 and arm64, on any host.
+# Development container for coding agents: Claude Code, OpenCode, Codex and Antigravity.
+# Builds on amd64 and arm64, on any host.
 #
 # GPU support is chosen with build args, all off by default (see README.md for the host side):
 #   ROCM=1        AMD: ROCm HIP runtime
@@ -413,25 +414,48 @@ RUN rm -f /etc/ssh/ssh_host_* \
     && mkdir -p /etc/ssh/keys /etc/ssh/authorized_keys.d
 
 #==============================================================================
-# Coding agents (entrypoint.sh starts those that ENABLE_CLAUDE / ENABLE_OPENCODE select)
+# Coding agents. entrypoint.sh starts the services that ENABLE_CLAUDE and ENABLE_OPENCODE select; Codex and
+# Antigravity are started by hand.
 #==============================================================================
 
-# An npm dist-tag or an exact version, e.g. 2.1.348 and 2.5.1.
+# An npm dist-tag or an exact version, e.g. 2.1.348, 2.5.1 and 0.178.0.
 # OpenCode 2.x is @opencode/cli; the old opencode-ai package stops at 1.x.
-# --allow-scripts: their install scripts put the native binary in place, and npm 12 skips scripts by default.
+# --allow-scripts: the install scripts of the first two put the native binary in place, and npm 12 skips scripts by
+# default. Codex has none.
 ARG CLAUDE_CODE_VERSION=latest
 ARG OPEN_CODE_VERSION=latest
+ARG CODEX_VERSION=latest
 
 # The registry's answer names the exact version, so "latest" is installed again only when there is a new release.
 ADD https://registry.npmjs.org/@anthropic-ai/claude-code/${CLAUDE_CODE_VERSION} /tmp/agents/claude-code.json
 ADD https://registry.npmjs.org/@opencode/cli/${OPEN_CODE_VERSION} /tmp/agents/opencode.json
+ADD https://registry.npmjs.org/@openai/codex/${CODEX_VERSION} /tmp/agents/codex.json
 
 RUN npm install -g --allow-scripts=@anthropic-ai/claude-code,@opencode/cli \
          "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
          "@opencode/cli@${OPEN_CODE_VERSION}" \
+         "@openai/codex@${CODEX_VERSION}" \
     && rm -rf /root/.npm /tmp/agents \
     && claude --version \
-    && opencode --version
+    && opencode --version \
+    && codex --version
+
+# Antigravity isn't on npm. Google's manifests only name the newest release, so it can't be pinned to a version.
+# This is what its installer does, but outside the home folder, which is a volume and would keep an old version.
+ADD https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json /tmp/agents/amd64.json
+ADD https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json /tmp/agents/arm64.json
+
+RUN manifest="/tmp/agents/$(dpkg --print-architecture).json" \
+    && curl -fsSL "$(jq -er .url "$manifest")" -o /tmp/agents/agy.tar.gz \
+    && echo "$(jq -er .sha512 "$manifest")  /tmp/agents/agy.tar.gz" | sha512sum -c - \
+    && tar -xzf /tmp/agents/agy.tar.gz -C /tmp/agents antigravity \
+    && install -m 755 /tmp/agents/antigravity /usr/local/bin/agy \
+    && rm -rf /tmp/agents \
+    && agy --version
+
+# Both would offer or try to update themselves, but they belong to the image.
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
+RUN mkdir -p /etc/codex && echo 'check_for_update_on_startup = false' > /etc/codex/config.toml
 
 USER dev
 RUN pipx install claude-swap
