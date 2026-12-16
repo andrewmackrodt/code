@@ -16,6 +16,7 @@
 #      ENABLE_DOCKER=1  start an inner dockerd (Sysbox runtime or a privileged container only)
 #      RC_SSH_AUTHORIZED_KEYS  public keys allowed to log in as dev, separated by ";" or newlines (added to
 #                       ~/.ssh/authorized_keys, which also works; neither = nobody can log in)
+#      ORCA_AUTO_PAIR_URL  the https address of Orca behind a login of your own: lets browsers in without a pairing link
 #      RUNNERS          other machines for the runner command: "name=host[:port]", separated by ";" or newlines
 #      OPENCODE_DIR OPENCODE_PORT OPENCODE_CORS  (defaults /workspace, 4096, none)
 #      OPENCODE_SERVER_PASSWORD  password for the user "opencode" (default: random at every start, logged)
@@ -118,6 +119,12 @@ if [ "$(id -u)" = 0 ]; then
   sv() { if enabled "${1:-}"; then echo true; else echo false; fi; }
   export RC_USER RC_HOME RC_RUNTIME="/run/user/$RC_UID"
   export SV_CLAUDE=$(sv "${ENABLE_CLAUDE:-}") SV_OPENCODE=$(sv "${ENABLE_OPENCODE:-}") SV_ORCA=$(sv "${ENABLE_ORCA:-}") SV_SSH=$(sv "${ENABLE_SSH:-}")
+  # With automatic pairing, orca-autopair.js takes Orca's port, and Orca one that only this container can reach.
+  export SV_ORCA_AUTOPAIR=false ORCA_INTERNAL_PORT=
+  if [ "$SV_ORCA" = true ] && [ -n "${ORCA_AUTO_PAIR_URL:-}" ]; then
+    if [[ "$ORCA_AUTO_PAIR_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]]; then SV_ORCA_AUTOPAIR=true ORCA_INTERNAL_PORT=6767
+    else echo "ORCA_AUTO_PAIR_URL: ignoring '$ORCA_AUTO_PAIR_URL': it has to be like https://orca.example.com" >&2; fi
+  fi
   export SV_PODMAN=$(sv "${ENABLE_PODMAN:-}") SV_DOCKER=$(sv "${ENABLE_DOCKER:-}")
   echo "services: claude=$SV_CLAUDE opencode=$SV_OPENCODE orca=$SV_ORCA ssh=$SV_SSH podman-api=$SV_PODMAN docker=$SV_DOCKER"
   exec supervisord -c /etc/supervisor/supervisord.conf
@@ -300,9 +307,11 @@ orca_server() {
       > "$profile/orca-data.json"
   fi
   export ORCA_TELEMETRY_DISABLED=1
+  local bind=0.0.0.0 port=6768
+  if [ -n "${ORCA_INTERNAL_PORT:-}" ]; then bind=127.0.0.1 port=$ORCA_INTERNAL_PORT; fi
   # Without --no-pairing, every start would print a link in the log that gives access to Orca.
-  echo "starting orca on port 6768; for a link to open it: podman exec -u $USER <container> orca-ide pair --address localhost"
-  cd /workspace && exec orca-ide serve --bind 0.0.0.0 --port 6768 --no-pairing
+  echo "starting orca on port $port; for a link to open it: podman exec -u $USER <container> orca-ide pair --address localhost"
+  cd /workspace && exec orca-ide serve --bind "$bind" --port "$port" --no-pairing
 }
 
 export TERM="${TERM:-xterm-256color}"

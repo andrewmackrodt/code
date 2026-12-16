@@ -419,7 +419,7 @@ RUN rm -f /etc/ssh/ssh_host_* \
 
 # This is the headless server, which brings its own Node.js. Its archive has no browser interface, so that comes from
 # the desktop package of the same version, which is not installed: it would add some 400 MB and the desktop libraries.
-# The checksums are in the release: https://github.com/stablyai/orca/releases
+# When updating, check that orca-autopair.js still fits. The checksums are in the release: https://github.com/stablyai/orca/releases
 ARG ORCA=0
 ARG ORCA_VERSION=1.4.311
 ARG ORCA_SERVER_SHA256_AMD64=ce90bcc8638ec9df5c893055f3dbdca7601729678ba033140a1a98db8f275b9b
@@ -508,6 +508,7 @@ COPY --chmod=644 workspace-CLAUDE.md /etc/claude-workspace/CLAUDE.md
 COPY --chmod=644 supervisord.conf /etc/supervisor/supervisord.conf
 COPY --chmod=755 session.sh /usr/local/bin/session
 COPY --chmod=755 runner.sh /usr/local/bin/runner
+COPY --chmod=644 orca-autopair.js /usr/local/lib/orca-autopair.js
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=644 cargo-config.toml /.cargo/config.toml
 

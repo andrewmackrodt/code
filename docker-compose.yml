@@ -56,6 +56,7 @@ services:
       - OPENCODE_CORS=${OPENCODE_CORS:-}
       - OPENCODE_DIR=/workspace
       - OPENCODE_SERVER_PASSWORD=${OPENCODE_SERVER_PASSWORD:-}
+      - ORCA_AUTO_PAIR_URL=${ORCA_AUTO_PAIR_URL:-}
       - RC_CAPACITY=8
       - RC_CLAUDE_MD_OVERWRITE=1
       # the agents start here: sessions/ and shared/ have to be inside their project directory

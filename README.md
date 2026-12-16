@@ -358,9 +358,30 @@ podman exec -u dev code orca-ide pair --address https://orca.example.com
 
 From then on, open `https://orca.example.com` in that browser.
 
-Pairing can't be turned off, as it is the only login that Orca has: without it, anyone who finds the address could run commands
-in the container. Orca's documentation advises against putting its port on the public internet, even so. Keep the name
-inside your network or VPN, or let the proxy ask for a login of its own first.
+Orca's documentation advises against putting its port on the public internet. Keep the name inside your network or VPN, or let
+the proxy ask for a login of its own first.
+
+#### Skipping the link
+
+Pairing is the only login that Orca has, and it can't be turned off. If the proxy already asks for a login, e.g. with
+[authentik](https://goauthentik.io), the container can do the pairing for you. Set the public address in `.env`, and recreate
+the container:
+
+```
+ORCA_AUTO_PAIR_URL=https://orca.example.com
+```
+
+A browser that opens this address is then paired by itself. Under any other address, Orca still asks for a link. If a browser
+shows no projects, e.g. because its access was revoked, open `/pair` at the same address to pair it again.
+
+**The proxy is then the only protection.** Whoever can reach port 6768 without going through it gets full access to the
+container, so:
+
+- Let the login cover the whole host name, without exceptions for any path.
+- Keep `ORCA_BIND` at `127.0.0.1` if the proxy runs on this host. If it doesn't, use a firewall on this host that only lets the
+  proxy reach the port.
+- To remove someone, take them out of the proxy's login and also run `orca-ide pair revoke <id>`, which ends open connections.
+  Revoking alone isn't enough, as they would be paired again.
 
 ### Runners
 
@@ -534,7 +555,7 @@ The image builds on amd64 and arm64, with two differences on arm64:
 | SSH rejects your key | It is missing from `SSH_AUTHORIZED_KEYS`, or the container wasn't recreated after adding it |
 | The log says that `Orca is not in this image` | It was built without `ENABLE_ORCA=1`: run `podman-compose build` and recreate the container |
 | Orca's page doesn't connect | The link was made for another address, the page is not on HTTPS or `localhost`, or the proxy doesn't pass WebSockets on: see [Orca](#orca) |
-| Orca opens but shows no projects | The link was already used by another browser, or its access was revoked: ask for a new link |
+| Orca opens but shows no projects | The link was already used by another browser, or its access was revoked: ask for a new link, or open `/pair` with `ORCA_AUTO_PAIR_URL` |
 | `runner ls` says `Permission denied` | The runner doesn't have the key from `runner key` in `SSH_AUTHORIZED_KEYS`, or wasn't recreated after adding it |
 | The container stops or a build is killed without an error | Out of memory: raise `MEMORY_LIMIT`, or lower `TMP_SIZE` or the number of parallel jobs |
 | `No space left on device` in `/tmp` | `TMP_SIZE` is too small: raise it, or set `TMPDIR` to a folder in the session |
@@ -556,6 +577,7 @@ contexts/code/
   supervisord.conf            service definitions
   session.sh                  the `session` command
   runner.sh                   the `runner` command
+  orca-autopair.js            lets browsers into Orca without a link, behind a login of your own
   docker-wrapper.sh           `docker`: the Docker daemon if it runs, else Podman
   workspace-CLAUDE.md         instructions for agents in the container
   cargo-config.toml           Cargo settings for every project (linkers)
