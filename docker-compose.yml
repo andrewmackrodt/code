@@ -73,6 +73,12 @@ services:
     volumes:
       - ./data/code/shared:/workspace/shared
       - code_home:/home/dev
+      # each agent has its own, so that it can be moved, copied or reset without the others
+      - code_claude:/home/dev/.claude
+      - code_codex:/home/dev/.codex
+      - code_antigravity:/home/dev/.gemini
+      - code_opencode_config:/home/dev/.config/opencode
+      - code_opencode_data:/home/dev/.local/share/opencode
       - code_containers:/home/dev/.local/share/containers
       - code_sessions:/workspace/sessions
       - code_ssh:/etc/ssh/keys
@@ -81,7 +87,12 @@ services:
     stop_grace_period: 45s
 
 volumes:
+  code_antigravity:
+  code_claude:
+  code_codex:
   code_containers:
   code_home:
+  code_opencode_config:
+  code_opencode_data:
   code_sessions:
   code_ssh:

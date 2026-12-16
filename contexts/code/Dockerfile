@@ -377,6 +377,7 @@ ARG USER_GID=1000
 
 # The password is "*" (none) and not "!" (locked), because sshd refuses locked accounts.
 # groupadd -o: the host's GID may already belong to a system group here (100 = users, 20 = dialout).
+# The folders with a volume of their own in docker-compose.yml have to exist: a new volume gets their owner.
 # subuid/subgid: the ids the inner rootless Podman may use, every one in 1-65535 except dev's own.
 RUN (userdel -r ubuntu || true) \
     && (groupdel ubuntu || true) \
@@ -388,7 +389,9 @@ RUN (userdel -r ubuntu || true) \
     && install -d -o dev -g dev \
          /workspace /workspace/sessions /workspace/shared /tmp/opencode \
          /home/dev/.config /home/dev/.config/containers \
-         /home/dev/.local /home/dev/.local/share /home/dev/.local/share/containers
+         /home/dev/.local /home/dev/.local/share /home/dev/.local/share/containers \
+         /home/dev/.claude /home/dev/.codex /home/dev/.gemini \
+         /home/dev/.config/opencode /home/dev/.local/share/opencode
 
 # 1 = add dev to the render and video groups, set to the host's GIDs (`getent group render video`).
 # Not needed when the host's udev rules make the device nodes world-accessible. An existing group is

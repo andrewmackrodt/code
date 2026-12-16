@@ -488,10 +488,17 @@ little more space than its working files, which are never shared. You can delete
 |---|---|---|
 | `/workspace/sessions` | Volume `code_sessions` | Session clones |
 | `/workspace/shared` | `./data/code/shared` | Files shared between sessions and with the host |
-| `/home/dev` | Volume `code_home` | Logins, settings, browsers |
+| `/home/dev` | Volume `code_home` | Everything else in the home folder: GitHub login, git settings, SSH keys, Orca, `claude-swap`, caches |
+| `/home/dev/.claude` | Volume `code_claude` | Claude Code: login, settings, conversations |
+| `/home/dev/.codex` | Volume `code_codex` | Codex: login, settings, conversations |
+| `/home/dev/.gemini` | Volume `code_antigravity` | Antigravity: login, settings, conversations |
+| `/home/dev/.config/opencode` | Volume `code_opencode_config` | OpenCode: settings |
+| `/home/dev/.local/share/opencode` | Volume `code_opencode_data` | OpenCode: logins, conversations |
 | `/home/dev/.local/share/containers` | Volume `code_containers` | Images and containers of the inner Podman |
 | `/var/lib/docker` | Volume `code_docker` | Images and containers of the inner Docker, only with Sysbox |
 | `/etc/ssh/keys` | Volume `code_ssh` | SSH host keys |
+
+`~/.claude.json` is a link to `~/.claude/.claude.json`, so that all of Claude Code's data is in its volume.
 
 The services use `/workspace` as their project directory, so they can read and share files from either folder without
 extra permissions. Files placed directly in `/workspace` are lost when the container is recreated.

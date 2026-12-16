@@ -91,6 +91,13 @@ if [ "$(id -u)" = 0 ]; then
   # A tmpfs on /tmp hides the folder that the image made for OpenCode.
   install -d -o "$RC_USER" -g "$RC_USER" /tmp/opencode
 
+  # Claude Code has its main settings file next to its folder instead of in it. Keep it in the folder, which is a volume.
+  # A plain file here is from before that, or something replaced the link: it is the one that was in use, so it wins.
+  if [ -f "$RC_HOME/.claude.json" ] && [ ! -L "$RC_HOME/.claude.json" ]; then
+    mv -b "$RC_HOME/.claude.json" "$RC_HOME/.claude/.claude.json"
+  fi
+  ln -sfn .claude/.claude.json "$RC_HOME/.claude.json" && chown -h "$RC_USER:$RC_USER" "$RC_HOME/.claude.json"
+
   # Seed the workspace instructions into the home volume where they are missing. With
   # RC_CLAUDE_MD_OVERWRITE=1 the image copy replaces the home copies on every boot.
   # .claude: Claude Code, and OpenCode unless ~/.config/opencode/AGENTS.md exists. .codex: Codex. .gemini: Antigravity.
