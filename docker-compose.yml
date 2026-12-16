@@ -22,6 +22,7 @@ services:
         KISAK_PPA: ${KISAK_PPA:-0}
         NODE_MAJOR: ${NODE_MAJOR:-26}
         OPEN_CODE_VERSION: ${OPEN_CODE_VERSION:-latest}
+        ORCA: ${ENABLE_ORCA:-0}
         RENDER_GID: ${RENDER_GID:-990}
         ROCM: ${ROCM:-0}
         USER_GID: ${PGID:-1000}
@@ -33,6 +34,7 @@ services:
     userns_mode: "keep-id:uid=${PUID:-1000},gid=${PGID:-1000}"
     ports:
       - "${OPENCODE_BIND:-127.0.0.1}:4096:4096"
+      - "${ORCA_BIND:-127.0.0.1}:6768:6768"
       - "${SSH_PORT:-2222}:22"
     shm_size: 1g
     # 0 = no limit
@@ -40,9 +42,10 @@ services:
     mem_limit: ${MEMORY_LIMIT:-0}
     environment:
       - TZ=${TZ:-UTC}
-      # what to start: 1 or empty; with all three empty the container exits with an error
+      # what to start: 1 or empty; with all four empty the container exits with an error
       - ENABLE_CLAUDE=${ENABLE_CLAUDE:-}
       - ENABLE_OPENCODE=${ENABLE_OPENCODE:-}
+      - ENABLE_ORCA=${ENABLE_ORCA:-}
       - ENABLE_SSH=${ENABLE_SSH:-}
       # an inner dockerd (Sysbox only, not under rootless Podman); Podman's Docker-compatible API socket
       # (the podman/docker commands work without it)
@@ -61,6 +64,7 @@ services:
       - RC_PERMISSION_MODE=auto
       - RC_SPAWN=same-dir
       - RC_SSH_AUTHORIZED_KEYS=${SSH_AUTHORIZED_KEYS:-}
+      - RUNNERS=${RUNNERS:-}
     tmpfs:
       - /run
       - /run/lock

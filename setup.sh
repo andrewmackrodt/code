@@ -126,6 +126,12 @@ is_memory() {
   [ "$(in_mib "$1")" -ge 2048 ]
 }
 
+is_runners() {
+  why='give name=host or name=host:port for each, separated by ";", e.g. big=192.168.1.20:2222'
+  ! printf '%s\n' "$1" | tr ';' '\n' | sed 's/[[:space:]]//g; /^$/d' \
+    | grep -qvxE '[A-Za-z0-9][A-Za-z0-9._-]*=([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?'
+}
+
 is_folder() {
   why="give an absolute path, with only letters, digits and . _ - /"
   case $1 in *[!A-Za-z0-9._/-]*) return 1 ;; /*) ;; *) return 1 ;; esac
@@ -477,17 +483,19 @@ fi
 ask_yn "Newer Mesa (OpenGL/Vulkan) from the kisak-mesa PPA?" "$(env_get KISAK_PPA)"; kisak=$answer
 
 echo "== Services"
-claude_default=1; opencode_default=; ssh_default=1
+claude_default=1; opencode_default=; orca_default=; ssh_default=1
 if [ "$first_run" = 0 ]; then
-  claude_default=$(env_get ENABLE_CLAUDE); opencode_default=$(env_get ENABLE_OPENCODE); ssh_default=$(env_get ENABLE_SSH)
+  claude_default=$(env_get ENABLE_CLAUDE); opencode_default=$(env_get ENABLE_OPENCODE)
+  orca_default=$(env_get ENABLE_ORCA); ssh_default=$(env_get ENABLE_SSH)
 fi
 while :; do
   ask_yn "Start Claude Code Remote Control?" "$claude_default"; claude=$answer
   ask_yn "Start the OpenCode server?" "$opencode_default"; opencode=$answer
+  ask_yn "Start Orca, to use all agents from a browser?" "$orca_default"; orca=$answer
   ask_yn "Start the SSH server?" "$ssh_default"; ssh=$answer
-  [ -z "$claude$opencode$ssh" ] || break
-  [ "$assume_yes" = 0 ] || die "ENABLE_CLAUDE, ENABLE_OPENCODE and ENABLE_SSH are all off in $ENV_FILE: the container would not start"
-  echo "  at least one of the three is needed"
+  [ -z "$claude$opencode$orca$ssh" ] || break
+  [ "$assume_yes" = 0 ] || die "ENABLE_CLAUDE, ENABLE_OPENCODE, ENABLE_ORCA and ENABLE_SSH are all off in $ENV_FILE: the container would not start"
+  echo "  at least one of the four is needed"
 done
 ssh_port=$(env_get SSH_PORT); ssh_keys=$(env_get SSH_AUTHORIZED_KEYS)
 # Only offered once: later, an empty list may be on purpose.
@@ -495,6 +503,11 @@ ssh_port=$(env_get SSH_PORT); ssh_keys=$(env_get SSH_AUTHORIZED_KEYS)
 if [ -n "$ssh" ]; then
   ask_valid "SSH port on this host" "${ssh_port:-2222}" '0-9.:'; ssh_port=$answer
   ask 'SSH public keys allowed to log in, separated by ";"' "$ssh_keys"; ssh_keys=$answer
+fi
+
+old_runners=$(env_get RUNNERS); runners=$old_runners
+if [ -n "$claude$opencode$orca$old_runners" ]; then   # not on a machine that only is a runner
+  ask_limit 'Other machines for agents to build and test on, as "name=host:port; ..."' "$old_runners" is_runners; runners=$answer
 fi
 
 echo "== Resources"
@@ -538,9 +551,11 @@ save GIT_USER_NAME "$git_name"
 save GIT_USER_EMAIL "$git_email"
 save ENABLE_CLAUDE "$claude"
 save ENABLE_OPENCODE "$opencode"
+save ENABLE_ORCA "$orca"
 save ENABLE_SSH "$ssh"
 [ -z "$ssh_port" ] || save SSH_PORT "$ssh_port"
 save SSH_AUTHORIZED_KEYS "$ssh_keys"
+save RUNNERS "$runners"
 save CPU_LIMIT "$cpus"
 save MEMORY_LIMIT "$memory"
 save TMP_SIZE "$tmp_size"
@@ -594,6 +609,7 @@ if [ -n "$ssh" ]; then
   else echo "No SSH key is set: nobody can log in until SSH_AUTHORIZED_KEYS has one."
   fi
 fi
+if [ -n "$runners" ]; then echo "Runners: $runners. Each has to accept this container's key: see 'Runners' in README.md."; fi
 
 host_checks report
 [ "$problems" = 0 ] || [ "$(uname -s)" != Linux ] || echo "To go through them and fix what can be fixed: ./setup.sh doctor"

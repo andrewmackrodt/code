@@ -414,6 +414,40 @@ RUN rm -f /etc/ssh/ssh_host_* \
     && mkdir -p /etc/ssh/keys /etc/ssh/authorized_keys.d
 
 #==============================================================================
+# Orca, to use all agents from a browser (ENABLE_ORCA). Only in images that ask for it.
+#==============================================================================
+
+# This is the headless server, which brings its own Node.js. Its archive has no browser interface, so that comes from
+# the desktop package of the same version, which is not installed: it would add some 400 MB and the desktop libraries.
+# The checksums are in the release: https://github.com/stablyai/orca/releases
+ARG ORCA=0
+ARG ORCA_VERSION=1.4.311
+ARG ORCA_SERVER_SHA256_AMD64=ce90bcc8638ec9df5c893055f3dbdca7601729678ba033140a1a98db8f275b9b
+ARG ORCA_SERVER_SHA256_ARM64=a49f6ea0ef63560e40ee955d44c14db5b3fbd0af0c9f6b782c47d610664a88a1
+ARG ORCA_DEB_SHA256_AMD64=77e741ad296d25e89b801be918ee94ebe2ad1e17fa462aa0993ae2998325bb54
+ARG ORCA_DEB_SHA256_ARM64=e8ecf93c6c2c3e5ef951f0bb60aaa63b05e1a6ef58f1f1bb731f0ff735d6b6ec
+
+RUN case "$ORCA" in 1|true|yes|on) ;; *) exit 0 ;; esac \
+    && case "$(dpkg --print-architecture)" in \
+      amd64) arch=x64   deb=amd64 server_sha="$ORCA_SERVER_SHA256_AMD64" deb_sha="$ORCA_DEB_SHA256_AMD64" ;; \
+      *)     arch=arm64 deb=arm64 server_sha="$ORCA_SERVER_SHA256_ARM64" deb_sha="$ORCA_DEB_SHA256_ARM64" ;; \
+    esac \
+    && release="https://github.com/stablyai/orca/releases/download/v${ORCA_VERSION}" \
+    && web=opt/Orca/resources/app.asar.unpacked/out/renderer \
+    && mkdir -p /tmp/orca /opt/orca-server \
+    && curl -fsSL --retry 5 -o /tmp/orca/server.tar.gz "$release/orca-server-linux-${arch}.tar.gz" \
+    && curl -fsSL --retry 5 -o /tmp/orca/orca.deb "$release/orca-ide_${ORCA_VERSION}_${deb}.deb" \
+    && echo "${server_sha}  /tmp/orca/server.tar.gz" | sha256sum -c - \
+    && echo "${deb_sha}  /tmp/orca/orca.deb" | sha256sum -c - \
+    && tar -xzf /tmp/orca/server.tar.gz -C /opt/orca-server --strip-components=1 --no-same-owner \
+    && dpkg-deb --fsys-tarfile /tmp/orca/orca.deb | tar -x -C /tmp/orca --no-same-owner "./$web" \
+    && mv "/tmp/orca/$web" /opt/orca-server/out/renderer \
+    && test -f /opt/orca-server/out/renderer/web-index.html \
+    && ln -s /opt/orca-server/bin/orca-ide /usr/local/bin/orca-ide \
+    && rm -rf /tmp/orca \
+    && orca-ide --version
+
+#==============================================================================
 # Coding agents. entrypoint.sh starts the services that ENABLE_CLAUDE and ENABLE_OPENCODE select; Codex and
 # Antigravity are started by hand.
 #==============================================================================
@@ -473,6 +507,7 @@ COPY --chmod=644 containers.conf /etc/containers/containers.conf
 COPY --chmod=644 workspace-CLAUDE.md /etc/claude-workspace/CLAUDE.md
 COPY --chmod=644 supervisord.conf /etc/supervisor/supervisord.conf
 COPY --chmod=755 session.sh /usr/local/bin/session
+COPY --chmod=755 runner.sh /usr/local/bin/runner
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=644 cargo-config.toml /.cargo/config.toml
 

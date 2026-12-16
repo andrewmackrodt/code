@@ -5,9 +5,12 @@ Control host, an [OpenCode](https://opencode.ai) server, or both, so you can sta
 another device while the work happens in a sandbox on your own machine. It can also run as a plain SSH host, with
 neither of them started. The [Codex](https://developers.openai.com/codex/cli) and
 [Antigravity](https://antigravity.google/docs/cli) CLIs are installed too, to use in a terminal.
+[Orca](https://github.com/stablyai/orca) can be added to use all four from a browser.
 
 - **Runs on any Linux host**, with an NVIDIA GPU, an AMD GPU or none. GPU runtimes are only installed on request.
 - **One clone per session**, so parallel agents don't share a working tree.
+- **More machines if you have them**: agents can build and test on other computers over SSH, while all logins stay on
+  one. See [Runners](#runners).
 - **Containers inside the container**, through rootless Podman (`podman` and `docker` commands).
 - **Tools included**: Ubuntu 26.04, Node.js 26, Python, GitHub CLI, Playwright's Chromium, Blender, FFmpeg,
   ImageMagick, OpenCV, KTX-Software, oxipng and glTF tools.
@@ -255,11 +258,12 @@ sudo udevadm control --reload && sudo udevadm trigger
 |---|---|---|
 | Claude Code Remote Control | `ENABLE_CLAUDE=1` | No port; connects out to claude.ai |
 | OpenCode server | `ENABLE_OPENCODE=1` | `http://127.0.0.1:4096` (`OPENCODE_BIND`) |
+| Orca | `ENABLE_ORCA=1`, then rebuild | `http://127.0.0.1:6768` (`ORCA_BIND`) |
 | SSH | `ENABLE_SSH=1` | Port 2222 on every host interface (`SSH_PORT`) |
 | Podman API socket | `ENABLE_PODMAN=1` | `/run/user/<uid>/podman/podman.sock`, inside the container |
 | Docker daemon | `ENABLE_DOCKER=1` | Inside the container; needs the Sysbox runtime, not rootless Podman |
 
-At least one of the first three is required; SSH alone is fine. Show or restart services with:
+At least one of the first four is required; SSH alone is fine. Show or restart services with:
 
 ```bash
 podman exec code supervisorctl status
@@ -272,6 +276,8 @@ podman exec code supervisorctl restart claude
 **OpenCode** asks for the user name `opencode` and the password in `OPENCODE_SERVER_PASSWORD`. If that is empty, it
 makes a new password at every start and prints it in the log (`podman logs code`).
 
+**Orca** has its own section [below](#orca).
+
 **SSH** accepts only keys, for the user `dev`. List them in `SSH_AUTHORIZED_KEYS`:
 
 ```bash
@@ -283,6 +289,89 @@ ssh -p 2222 dev@localhost
 ```bash
 podman exec -it -u dev -w /workspace code codex
 ```
+
+### Orca
+
+Orca shows Claude Code, Codex, OpenCode and Antigravity side by side in a browser, each in its own git worktree. It runs the
+CLIs that are in this image, with the logins you made in [Quick start](#quick-start). Its server is still in beta.
+
+1. Set `ENABLE_ORCA=1`, in `./setup.sh` or `.env`, then build the image again and recreate the container. It adds about
+   290 MB, so it is only in images that are built with this setting.
+2. If the container runs on another machine, forward the port to yours. This can go through the container's SSH server:
+
+   ```bash
+   ssh -N -L 6768:localhost:6768 -p 2222 dev@<host>
+   ```
+
+3. On the host, ask for a link and open it in your browser. It gives full access to Orca, and with that to everything in
+   the container, so treat it like a password.
+
+   ```bash
+   podman exec -u dev code orca-ide pair --address localhost
+   ```
+
+The browser stays connected after that, also when the container is recreated. `orca-ide pair devices` lists the browsers with
+access, and `orca-ide pair revoke <id>` removes one.
+
+- **From other devices**: a browser only connects over HTTPS or to `localhost`. Without a tunnel you need a proxy with a
+  certificate in front of the port. Then give its name to `pair --address`, e.g. `https://orca.example.com`.
+- **Adding a project**: for a repository that is already in the container, use `orca-ide repo add --path <folder>` or the
+  interface.
+- **Files**: `~/orca` is a link to `/workspace/sessions/.orca`, so projects and worktrees are stored with the sessions. The
+  `session` command doesn't list or delete them.
+- **Permissions**: Claude Code, Codex and Antigravity start in their automatic mode, which still asks about risky actions.
+  OpenCode goes by its own settings.
+- **Usage limits**: Orca doesn't look up your Claude usage itself, but shows what Claude Code reports.
+
+The last two are only set at Orca's first start; change them in its settings. Orca's telemetry is off. Restarting the service
+leaves the agents running, but recreating the container stops them.
+
+### Runners
+
+A runner is another machine where agents can build and test: one with more cores, a GPU or another architecture. It runs this
+same container with only SSH turned on. The agents, their logins and GitHub stay on the first machine, the primary. A
+runner gets a copy of the files it has to build, and no credentials.
+
+1. On the primary, list the runners in `RUNNERS`, in `./setup.sh` or `.env`, and recreate the container:
+
+   ```
+   RUNNERS="big=192.168.1.20; gpu=gpu-box.example.com:2200"
+   ```
+
+2. Show the primary's key:
+
+   ```bash
+   podman exec -u dev code runner key
+   ```
+
+3. On each runner, run `./setup.sh`, say yes only to the SSH server, and give that key as one that is allowed to log in. Then
+   build and start the container as usual.
+4. Check that they answer:
+
+   ```bash
+   podman exec -u dev code runner ls
+   ```
+
+Agents know about this command from their instructions. In a shell in the container, you can use it too, inside a clone:
+
+| Command | Effect |
+|---|---|
+| `runner ls` | List the runners with their CPUs, memory, GPU, load and free disk space |
+| `runner run <name> [-n] <command> ...` | Copy the clone to the runner and run a command there; `-n` skips the copy |
+| `runner sync <name>` | Only copy the clone |
+| `runner get <name> <path> ...` | Copy files or folders back |
+| `runner forward <name> <port> [local]` | Reach a port of the runner on `localhost` in the primary's container |
+| `runner rm <name>` | Delete the runner's copy of this clone |
+| `runner prune <name> [--yes]` | Delete copies whose clone is gone from the primary; only lists them without `--yes` |
+
+- **What is copied**: every file that git tracks or would add. Ignored files and `.git` are not, so builds on a runner are
+  incremental, but build scripts that ask git for the version don't work there.
+- **Stopping**: a command on a runner ends when `runner run` is stopped.
+- **Security**: whoever controls the primary's container can log in to the runners' containers, but not the other way around.
+  A runner's host key is trusted at the first connection. If it changes later, e.g. because its `code_ssh` volume was
+  deleted, remove `~/.ssh/known_hosts_runners` in the primary's container.
+- **Codex**: its sandbox has no network, so it has to run `runner` outside the sandbox and may ask you first.
+- **Ports**: port 2222 of the runner has to be reachable from the primary.
 
 ### Sessions
 
@@ -402,11 +491,14 @@ The image builds on amd64 and arm64, with two differences on arm64:
 
 | Symptom | Cause |
 |---|---|
-| The container restarts with `nothing to start` | `ENABLE_CLAUDE`, `ENABLE_OPENCODE` and `ENABLE_SSH` are all off |
+| The container restarts with `nothing to start` | `ENABLE_CLAUDE`, `ENABLE_OPENCODE`, `ENABLE_ORCA` and `ENABLE_SSH` are all off |
 | The container doesn't start and names a missing device | `docker-compose.override.yml` doesn't fit this host: run `./setup.sh --gpu none`, or fix the device |
 | `vulkaninfo` only lists `llvmpipe` | No GPU is passed in, or its [device permissions](#device-permissions) are too strict |
 | `claude` keeps restarting | Not logged in, or `Workspace not trusted`: see steps 4 and 5 of [Quick start](#quick-start); details are in `/var/log/claude-rc.log` in the container |
 | SSH rejects your key | It is missing from `SSH_AUTHORIZED_KEYS`, or the container wasn't recreated after adding it |
+| The log says that `Orca is not in this image` | It was built without `ENABLE_ORCA=1`: run `podman-compose build` and recreate the container |
+| Orca's page doesn't connect | The link was made for another address, or the page is not on HTTPS or `localhost`: see [Orca](#orca) |
+| `runner ls` says `Permission denied` | The runner doesn't have the key from `runner key` in `SSH_AUTHORIZED_KEYS`, or wasn't recreated after adding it |
 | The container stops or a build is killed without an error | Out of memory: raise `MEMORY_LIMIT`, or lower `TMP_SIZE` or the number of parallel jobs |
 | `No space left on device` in `/tmp` | `TMP_SIZE` is too small: raise it, or set `TMPDIR` to a folder in the session |
 | The image build stops at `groupmod` or `groupadd` | `GPU_GROUPS=1` and the GID belongs to another group in the image: set `GPU_GROUPS=0` |
@@ -426,6 +518,7 @@ contexts/code/
   entrypoint.sh               root-only setup, then the services
   supervisord.conf            service definitions
   session.sh                  the `session` command
+  runner.sh                   the `runner` command
   docker-wrapper.sh           `docker`: the Docker daemon if it runs, else Podman
   workspace-CLAUDE.md         instructions for agents in the container
   cargo-config.toml           Cargo settings for every project (linkers)

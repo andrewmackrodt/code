@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# Container entrypoint: the Claude Code Remote Control host, the OpenCode server and/or an SSH server.
+# Container entrypoint: the Claude Code Remote Control host, the OpenCode server, Orca and/or an SSH server.
 # Self-contained: needs nothing from the home volume besides login state.
 #
 # Started as root (under tini, from the Dockerfile ENTRYPOINT) it does the root-only setup and becomes
 # supervisord, which runs the services (supervisord.conf) and starts them again when they exit. The
-# claude and opencode services are this same script, as the dev user, with an argument:
+# claude, opencode and orca services are this same script, as the dev user, with an argument:
 #   entrypoint.sh claude                 Remote Control host (revives the kept sessions first, once per boot)
 #   entrypoint.sh opencode               OpenCode server
+#   entrypoint.sh orca                   Orca server, for browsers
 #   entrypoint.sh autoresume [--dry-run] only the resume step (by hand: bash -l entrypoint.sh autoresume)
 #
-# Env: ENABLE_CLAUDE=1 ENABLE_OPENCODE=1 ENABLE_SSH=1  what to start, in any combination (SSH: key login
-#                       only, as dev). None of them: exit with an error, as nothing could reach the container.
+# Env: ENABLE_CLAUDE=1 ENABLE_OPENCODE=1 ENABLE_ORCA=1 ENABLE_SSH=1  what to start, in any combination (SSH: key
+#                       login only, as dev). None of them: exit with an error, as nothing could reach the container.
 #      ENABLE_PODMAN=1  start Podman's Docker-compatible API socket (the podman command needs no service)
 #      ENABLE_DOCKER=1  start an inner dockerd (Sysbox runtime or a privileged container only)
 #      RC_SSH_AUTHORIZED_KEYS  public keys allowed to log in as dev, separated by ";" or newlines (added to
 #                       ~/.ssh/authorized_keys, which also works; neither = nobody can log in)
+#      RUNNERS          other machines for the runner command: "name=host[:port]", separated by ";" or newlines
 #      OPENCODE_DIR OPENCODE_PORT OPENCODE_CORS  (defaults /workspace, 4096, none)
 #      OPENCODE_SERVER_PASSWORD  password for the user "opencode" (default: random at every start, logged)
 #      RC_DIR RC_NAME RC_SPAWN RC_CAPACITY RC_PERMISSION_MODE  (Claude host)
@@ -31,8 +33,9 @@ RC_HOME="${RC_HOME:-/home/$RC_USER}"
 enabled() { case "${1:-}" in 1|true|yes|on) return 0;; *) return 1;; esac; }
 if [ "$(id -u)" = 0 ]; then
   # Root here is NOT host root: rootless Podman (or Sysbox) runs this container in a user namespace.
-  if ! enabled "${ENABLE_CLAUDE:-}" && ! enabled "${ENABLE_OPENCODE:-}" && ! enabled "${ENABLE_SSH:-}"; then
-    echo "ERROR: nothing to start: set at least one of ENABLE_CLAUDE=1, ENABLE_OPENCODE=1 and ENABLE_SSH=1" >&2
+  if ! enabled "${ENABLE_CLAUDE:-}" && ! enabled "${ENABLE_OPENCODE:-}" && ! enabled "${ENABLE_ORCA:-}" \
+     && ! enabled "${ENABLE_SSH:-}"; then
+    echo "ERROR: nothing to start: set at least one of ENABLE_CLAUDE=1, ENABLE_OPENCODE=1, ENABLE_ORCA=1 and ENABLE_SSH=1" >&2
     sleep 5   # a restart policy would otherwise spin
     exit 1
   fi
@@ -56,6 +59,26 @@ if [ "$(id -u)" = 0 ]; then
       [ -z "${!name:-}" ] || ssh_env="$ssh_env $name=${!name}"
     done
     echo "SetEnv $ssh_env" > /etc/ssh/sshd_config.d/20-env.conf
+  fi
+
+  # Runners: each becomes an SSH host, which both ssh and the runner command use.
+  runners=/etc/ssh/ssh_config.d/20-runners.conf
+  printf '%s\n' "${RUNNERS:-}" | tr ';' '\n' | sed 's/[[:space:]]//g; /^$/d' | while IFS= read -r entry; do
+    if [[ ! "$entry" =~ ^([A-Za-z0-9][A-Za-z0-9._-]*)=([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:([0-9]+))?$ ]]; then
+      echo "RUNNERS: ignoring '$entry': it has to be name=host or name=host:port" >&2; continue
+    fi
+    host="${BASH_REMATCH[2]#[}"
+    # Only these keys are offered, and no agent or port of this container is made available to the runner. Its host key
+    # is accepted the first time, and has to stay the same after that.
+    printf 'Host %s\n  HostName %s\n  Port %s\n' "${BASH_REMATCH[1]}" "${host%]}" "${BASH_REMATCH[4]:-2222}"
+    printf '  %s\n' "User $RC_USER" "IdentityFile ~/.ssh/id_ed25519_runner" "IdentitiesOnly yes" "ForwardAgent no" \
+      "StrictHostKeyChecking accept-new" "UserKnownHostsFile ~/.ssh/known_hosts_runners" \
+      "ConnectTimeout 8" "ServerAliveInterval 30"
+  done > "$runners"
+  chmod 644 "$runners"
+  if [ ! -s "$runners" ]; then rm -f "$runners"
+  else   # make the key now, so that it can be shown before the first connection
+    setpriv --reuid "$RC_USER" --regid "$RC_USER" --init-groups env HOME="$RC_HOME" USER="$RC_USER" runner key > /dev/null
   fi
 
   # A tmpfs on /tmp hides the folder that the image made for OpenCode.
@@ -86,11 +109,17 @@ if [ "$(id -u)" = 0 ]; then
   # Once, before the services: two of them writing ~/.gitconfig at the same time would collide.
   setpriv --reuid "$RC_USER" --regid "$RC_USER" --init-groups env HOME="$RC_HOME" USER="$RC_USER" bash "$0" gitsetup
 
+  # Orca keeps its projects and worktrees in ~/orca. Put that next to the sessions, which can be on a larger disk.
+  # A dot folder, so that the session command leaves it alone.
+  if enabled "${ENABLE_ORCA:-}" && [ ! -e "$RC_HOME/orca" ] && [ ! -L "$RC_HOME/orca" ]; then
+    ln -s /workspace/sessions/.orca "$RC_HOME/orca" && chown -h "$RC_USER:$RC_USER" "$RC_HOME/orca"
+  fi
+
   sv() { if enabled "${1:-}"; then echo true; else echo false; fi; }
   export RC_USER RC_HOME RC_RUNTIME="/run/user/$RC_UID"
-  export SV_CLAUDE=$(sv "${ENABLE_CLAUDE:-}") SV_OPENCODE=$(sv "${ENABLE_OPENCODE:-}") SV_SSH=$(sv "${ENABLE_SSH:-}")
+  export SV_CLAUDE=$(sv "${ENABLE_CLAUDE:-}") SV_OPENCODE=$(sv "${ENABLE_OPENCODE:-}") SV_ORCA=$(sv "${ENABLE_ORCA:-}") SV_SSH=$(sv "${ENABLE_SSH:-}")
   export SV_PODMAN=$(sv "${ENABLE_PODMAN:-}") SV_DOCKER=$(sv "${ENABLE_DOCKER:-}")
-  echo "services: claude=$SV_CLAUDE opencode=$SV_OPENCODE ssh=$SV_SSH podman-api=$SV_PODMAN docker=$SV_DOCKER"
+  echo "services: claude=$SV_CLAUDE opencode=$SV_OPENCODE orca=$SV_ORCA ssh=$SV_SSH podman-api=$SV_PODMAN docker=$SV_DOCKER"
   exec supervisord -c /etc/supervisor/supervisord.conf
 fi
 
@@ -253,10 +282,34 @@ opencode_server() {
   exec opencode serve --hostname 0.0.0.0 --port "${OPENCODE_PORT:-4096}" ${OPENCODE_CORS:+--cors "$OPENCODE_CORS"}
 }
 
+orca_server() {
+  local profile="$HOME/.config/orca"
+  if ! command -v orca-ide > /dev/null; then
+    echo "Orca is not in this image: build it again with ENABLE_ORCA=1 in .env"
+    sleep 300 & wait $!; exit 1
+  fi
+  mkdir -p /workspace/sessions/.orca
+  # Orca's first start takes its settings from this file. Later ones don't read it, so changes made in Orca stay.
+  #   claudeOAuthUsageEnabled  it would ask Anthropic for your usage itself, with Claude Code's login. Without that, it
+  #                            shows what Claude Code reports.
+  #   agentPermissionDefault   "auto", as for Remote Control. Orca's own default skips all permission checks. The two
+  #                            settings after it are needed for this to be used.
+  if [ ! -e "$profile/profiles" ] && [ ! -e "$profile/orca-data.json" ]; then
+    mkdir -p -m 700 "$profile"
+    echo '{"settings":{"claudeOAuthUsageEnabled":false,"agentPermissionDefault":"auto","agentYoloDefaultsMigrated":true,"agentDefaultArgs":{}}}' \
+      > "$profile/orca-data.json"
+  fi
+  export ORCA_TELEMETRY_DISABLED=1
+  # Without --no-pairing, every start would print a link in the log that gives access to Orca.
+  echo "starting orca on port 6768; for a link to open it: podman exec -u $USER <container> orca-ide pair --address localhost"
+  cd /workspace && exec orca-ide serve --bind 0.0.0.0 --port 6768 --no-pairing
+}
+
 export TERM="${TERM:-xterm-256color}"
 case "${1:-}" in
   claude)   claude_host;;
   opencode) opencode_server;;
+  orca)     orca_server;;
   gitsetup) git_setup;;
-  *) echo "usage: entrypoint.sh claude|opencode|autoresume [--dry-run] (as root, with no argument: start everything)" >&2; exit 2;;
+  *) echo "usage: entrypoint.sh claude|opencode|orca|autoresume [--dry-run] (as root, with no argument: start everything)" >&2; exit 2;;
 esac
