@@ -1,0 +1,5 @@
+# Hardware virtualisation, for virtual machines and emulators inside the container.
+services:
+  code:
+    devices:
+      - /dev/kvm

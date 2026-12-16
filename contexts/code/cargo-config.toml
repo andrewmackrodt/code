@@ -1,0 +1,7 @@
+# Cargo settings for every project in the container, installed as /.cargo/config.toml: cargo reads the .cargo folder of
+# each parent directory, up to the root. A project's own .cargo/config.toml and RUSTFLAGS come first.
+
+# Link Linux builds with mold. Android, Windows and wasm builds keep their own linkers; the Dockerfile adds Android's
+# below, because its path depends on the NDK version.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]

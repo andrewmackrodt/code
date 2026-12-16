@@ -1,0 +1,5 @@
+# /tmp in memory instead of on disk. TMP_SIZE in .env is its maximum; files there count towards MEMORY_LIMIT.
+services:
+  code:
+    tmpfs:
+      - /tmp:exec,mode=1777,size=${TMP_SIZE:-16g}

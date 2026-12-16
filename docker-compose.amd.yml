@@ -1,0 +1,6 @@
+# AMD GPU: /dev/dri for Vulkan/OpenGL, /dev/kfd for ROCm (set ROCM=1 in .env).
+services:
+  code:
+    devices:
+      - /dev/dri
+      - /dev/kfd

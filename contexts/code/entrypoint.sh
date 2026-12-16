@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# Container entrypoint: the Claude Code Remote Control host, the OpenCode server and/or an SSH server.
+# Self-contained: needs nothing from the home volume besides login state.
+#
+# Started as root (under tini, from the Dockerfile ENTRYPOINT) it does the root-only setup and becomes
+# supervisord, which runs the services (supervisord.conf) and starts them again when they exit. The
+# claude and opencode services are this same script, as the dev user, with an argument:
+#   entrypoint.sh claude                 Remote Control host (revives the kept sessions first, once per boot)
+#   entrypoint.sh opencode               OpenCode server
+#   entrypoint.sh autoresume [--dry-run] only the resume step (by hand: bash -l entrypoint.sh autoresume)
+#
+# Env: ENABLE_CLAUDE=1 ENABLE_OPENCODE=1 ENABLE_SSH=1  what to start, in any combination (SSH: key login
+#                       only, as dev). None of them: exit with an error, as nothing could reach the container.
+#      ENABLE_PODMAN=1  start Podman's Docker-compatible API socket (the podman command needs no service)
+#      ENABLE_DOCKER=1  start an inner dockerd (Sysbox runtime or a privileged container only)
+#      RC_SSH_AUTHORIZED_KEYS  public keys allowed to log in as dev, separated by ";" or newlines (added to
+#                       ~/.ssh/authorized_keys, which also works; neither = nobody can log in)
+#      OPENCODE_DIR OPENCODE_PORT OPENCODE_CORS  (defaults /workspace, 4096, none)
+#      OPENCODE_SERVER_PASSWORD  password for the user "opencode" (default: random at every start, logged)
+#      RC_DIR RC_NAME RC_SPAWN RC_CAPACITY RC_PERMISSION_MODE  (Claude host)
+#      RC_AUTORESUME=0  skip the resume step
+#      RC_AUTORESUME_SESSIONS  ids to resume (else ~/.claude/rc-autoresume.list)
+#      RC_CLAUDE_MD_OVERWRITE=1  replace ~/.claude/CLAUDE.md from the image on every boot
+#                       (default: only seed it when missing)
+#      RC_LOG           file for the host TUI output (default /var/log/claude-rc.log)
+set -u
+
+RC_USER="${RC_USER:-dev}"
+RC_HOME="${RC_HOME:-/home/$RC_USER}"
+
+enabled() { case "${1:-}" in 1|true|yes|on) return 0;; *) return 1;; esac; }
+if [ "$(id -u)" = 0 ]; then
+  # Root here is NOT host root: rootless Podman (or Sysbox) runs this container in a user namespace.
+  if ! enabled "${ENABLE_CLAUDE:-}" && ! enabled "${ENABLE_OPENCODE:-}" && ! enabled "${ENABLE_SSH:-}"; then
+    echo "ERROR: nothing to start: set at least one of ENABLE_CLAUDE=1, ENABLE_OPENCODE=1 and ENABLE_SSH=1" >&2
+    sleep 5   # a restart policy would otherwise spin
+    exit 1
+  fi
+
+  # Runtime directory for the dev user (/run is a tmpfs): the inner rootless Podman keeps its state here.
+  RC_UID=$(id -u "$RC_USER")
+  install -d -m 755 /run/user && install -d -o "$RC_USER" -g "$RC_USER" -m 700 "/run/user/$RC_UID"
+
+  # SSH server. Host keys live in the /etc/ssh/keys volume, so they survive a rebuild.
+  if enabled "${ENABLE_SSH:-}"; then
+    install -d -m 755 /run/sshd /etc/ssh/authorized_keys.d
+    [ -s /etc/ssh/keys/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N "" -C "" -f /etc/ssh/keys/ssh_host_ed25519_key
+    # one key per line, or several on one line separated by ";"
+    printf '%s\n' "${RC_SSH_AUTHORIZED_KEYS:-}" | tr ';' '\n' | sed 's/^[[:space:]]*//; /^$/d' > "/etc/ssh/authorized_keys.d/$RC_USER"
+    chmod 644 "/etc/ssh/authorized_keys.d/$RC_USER"
+
+    # sshd does not pass the container's environment on, so give its sessions the variables they need.
+    ssh_env="XDG_RUNTIME_DIR=/run/user/$RC_UID"
+    for name in PATH TZ PLAYWRIGHT_BROWSERS_PATH RUSTUP_HOME JAVA_HOME ANDROID_HOME ANDROID_NDK_HOME NDK_HOME \
+                CC_aarch64_linux_android AR_aarch64_linux_android; do
+      [ -z "${!name:-}" ] || ssh_env="$ssh_env $name=${!name}"
+    done
+    echo "SetEnv $ssh_env" > /etc/ssh/sshd_config.d/20-env.conf
+  fi
+
+  # A tmpfs on /tmp hides the folder that the image made for OpenCode.
+  install -d -o "$RC_USER" -g "$RC_USER" /tmp/opencode
+
+  # Seed the workspace CLAUDE.md into the home volume when it is missing. With
+  # RC_CLAUDE_MD_OVERWRITE=1 the image copy replaces the home copy on every boot.
+  # OpenCode reads the same file, unless ~/.config/opencode/AGENTS.md exists.
+  if [ -f /etc/claude-workspace/CLAUDE.md ]; then
+    if [ ! -e "$RC_HOME/.claude/CLAUDE.md" ] || [ "${RC_CLAUDE_MD_OVERWRITE:-0}" = 1 ]; then
+      install -d -o "$RC_USER" -g "$RC_USER" "$RC_HOME/.claude"
+      install -o "$RC_USER" -g "$RC_USER" -m 644 /etc/claude-workspace/CLAUDE.md "$RC_HOME/.claude/CLAUDE.md"
+    fi
+  fi
+
+  # Bypass mode otherwise asks for a one-time confirmation that nobody can answer here.
+  if enabled "${ENABLE_CLAUDE:-}" && [ "${RC_PERMISSION_MODE:-acceptEdits}" = "bypassPermissions" ] && [ ! -f "$RC_HOME/.claude/settings.json" ]; then
+    install -d -o "$RC_USER" -g "$RC_USER" "$RC_HOME/.claude"
+    printf '{\n  "skipDangerousModePermissionPrompt": true\n}\n' > "$RC_HOME/.claude/settings.json"
+    chown "$RC_USER:$RC_USER" "$RC_HOME/.claude/settings.json"
+  fi
+
+  # Log file for the host TUI (written by the dev phase, see RC_LOG below).
+  touch "${RC_LOG:-/var/log/claude-rc.log}" && chown "$RC_USER:$RC_USER" "${RC_LOG:-/var/log/claude-rc.log}"
+
+  # Once, before the services: two of them writing ~/.gitconfig at the same time would collide.
+  setpriv --reuid "$RC_USER" --regid "$RC_USER" --init-groups env HOME="$RC_HOME" USER="$RC_USER" bash "$0" gitsetup
+
+  sv() { if enabled "${1:-}"; then echo true; else echo false; fi; }
+  export RC_USER RC_HOME RC_RUNTIME="/run/user/$RC_UID"
+  export SV_CLAUDE=$(sv "${ENABLE_CLAUDE:-}") SV_OPENCODE=$(sv "${ENABLE_OPENCODE:-}") SV_SSH=$(sv "${ENABLE_SSH:-}")
+  export SV_PODMAN=$(sv "${ENABLE_PODMAN:-}") SV_DOCKER=$(sv "${ENABLE_DOCKER:-}")
+  echo "services: claude=$SV_CLAUDE opencode=$SV_OPENCODE ssh=$SV_SSH podman-api=$SV_PODMAN docker=$SV_DOCKER"
+  exec supervisord -c /etc/supervisor/supervisord.conf
+fi
+
+[ -z "${GH_TOKEN:-}" ] && unset GH_TOKEN
+# Git identity + GitHub credentials, shared by every session (state lives in the home volume).
+git_setup() {
+  [ -n "${GIT_USER_NAME:-}" ]  && git config --global user.name  "$GIT_USER_NAME"
+  [ -n "${GIT_USER_EMAIL:-}" ] && git config --global user.email "$GIT_USER_EMAIL"
+  git config --global --replace-all credential.https://github.com.helper ""
+  git config --global --add credential.https://github.com.helper "!gh auth git-credential"
+}
+
+# Revive the Remote Control sessions named in a keep-list, and only those.
+# The host loop below only respawns sessions it created itself; everything else
+# (REPL-origin and `claude --bg` sessions) must be resumed from its local state.
+#
+# Why a keep-list: scanning every transcript with a "bridge-session" record revived
+# sessions deleted on claude.ai and long-finished ones, and each resume that hit an
+# existing background job made the CLI fork a copy (new local id + new claude.ai id),
+# either because flags were passed ("keeps its own saved options") or because a stale
+# sessions/<pid>.json pointed at a pid reused by another process ("already running").
+# The copies carried their own bridge-session records, so the set doubled every boot.
+#
+# Keep-list: RC_AUTORESUME_SESSIONS (space/comma separated), else one id per line in
+# $CLAUDE_CONFIG_DIR/rc-autoresume.list (# comments). An id is a claude.ai id
+# (session_... or cse_...), a local session UUID, or its 8-char short id. No list or
+# an empty one: nothing is resumed.
+# Background jobs (jobs/<short>/state.json) are resumed with NO flags, which continues
+# the job itself under its saved options and claude.ai id. Flags are passed only to
+# REPL-origin transcripts that are not background jobs.
+# Idempotent: skips sessions with a live process (pid alive AND same start time).
+rc_autoresume() {
+  local dry=0; [ "${1:-}" = "--dry-run" ] && dry=1
+  local cdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" log list ids want id f pid dir short
+  log="$cdir/rc-autoresume.log"
+  rclog() { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$log"; }
+  [ -d "$cdir/projects" ] || return 0
+
+  list="$cdir/rc-autoresume.list"
+  if [ -n "${RC_AUTORESUME_SESSIONS:-}" ]; then
+    ids=$(printf '%s\n' "$RC_AUTORESUME_SESSIONS" | tr ', ' '\n\n')
+  elif [ -f "$list" ]; then
+    ids=$(sed 's/#.*//' "$list")
+  else
+    rclog "no keep-list ($list or RC_AUTORESUME_SESSIONS); nothing resumed"; return 0
+  fi
+  ids=$(printf '%s\n' "$ids" | tr -d ' \t\r' | grep -v '^$')
+  [ -n "$ids" ] || { rclog "keep-list is empty; nothing resumed"; return 0; }
+
+  # A record is live only if its pid exists and started when the record says it did.
+  rc_live_record() {
+    local pid ps
+    pid=$(basename "$1" .json)
+    ps=$(sed -n 's/.*"procStart":"\([0-9]*\)".*/\1/p' "$1")
+    [ -n "$ps" ] && [ -r "/proc/$pid/stat" ] && [ "$(awk '{print $22}' "/proc/$pid/stat")" = "$ps" ]
+  }
+  # Move stale process records aside so the CLI does not mistake a reused pid for
+  # the session still running and fork a copy instead of continuing it.
+  if [ "$dry" = 0 ]; then
+    for f in "$cdir"/sessions/*.json; do
+      [ -f "$f" ] || continue
+      rc_live_record "$f" && continue
+      mkdir -p "$cdir/sessions/stale" && mv -f "$f" "${f%.json}".*.key "$cdir/sessions/stale/" 2>/dev/null
+    done
+  fi
+
+  for want in $ids; do
+    # Prints "<local session id>\t<cwd>" for the newest match, nothing if none.
+    read -r id dir < <(python3 -I - "$cdir" "$want" <<'PYEOF'
+import glob, json, os, re, sys
+cdir, want = sys.argv[1], sys.argv[2]
+def load(p):
+    try: return json.load(open(p))
+    except Exception: return {}
+m = re.fullmatch(r'(?:session_|cse_)(\w+)', want)
+hits = []  # (mtime, local session id, cwd or None)
+if m:
+    suf = m.group(1)
+    match = lambda b: isinstance(b, str) and re.fullmatch(r'(?:session_|cse_)' + re.escape(suf), b)
+    for p in glob.glob(f'{cdir}/jobs/*/state.json') + glob.glob(f'{cdir}/sessions/*.json'):
+        d = load(p)
+        if match(d.get('bridgeSessionId')) and d.get('sessionId'):
+            hits.append((os.path.getmtime(p), d['sessionId'], d.get('cwd')))
+    if not hits:  # REPL-origin: only the transcript knows its claude.ai id
+        for p in glob.glob(f'{cdir}/projects/*/*.jsonl'):
+            with open(p, errors='replace') as fh:
+                if any(f'"bridgeSessionId":"{b}_{suf}"' in l for l in fh for b in ('session', 'cse')):
+                    hits.append((os.path.getmtime(p), os.path.basename(p)[:-6], None))
+elif re.fullmatch(r'[0-9a-f]{8}(-[0-9a-f-]{27})?', want):
+    for p in glob.glob(f'{cdir}/projects/*/{want}*.jsonl'):
+        hits.append((os.path.getmtime(p), os.path.basename(p)[:-6], None))
+if hits:
+    _, sid, cwd = max(hits)
+    job = load(f'{cdir}/jobs/{sid[:8]}/state.json')
+    cwd = job.get('cwd') or cwd
+    if not cwd:  # first cwd recorded in the session's own project transcript
+        for p in sorted(glob.glob(f'{cdir}/projects/*/{sid}.jsonl'), key=os.path.getmtime, reverse=True):
+            with open(p, errors='replace') as fh:
+                cwd = next((m.group(1) for l in fh for m in [re.search(r'"cwd":"([^"]*)"', l)] if m), None)
+            if cwd: break
+    print(f'{sid}\t{cwd or ""}')
+PYEOF
+)
+    if [ -z "$id" ]; then rclog "skip $want: no local session found"; continue; fi
+    short=${id:0:8}
+    pid=""
+    for f in "$cdir"/sessions/*.json; do
+      [ -f "$f" ] && grep -q "\"sessionId\":\"$id\"" "$f" && rc_live_record "$f" && { pid=$(basename "$f" .json); break; }
+    done
+    if [ -n "$pid" ]; then rclog "skip $want ($id): already running (pid $pid)"; continue; fi
+    [ -d "${dir:-/nonexistent}" ] || dir="${RC_DIR:-/workspace}"
+    if [ -f "$cdir/jobs/$short/state.json" ]; then
+      set -- claude --bg --resume "$id"          # continues the job itself, saved options
+    else
+      set -- claude --bg --resume "$id" --remote-control \
+        --permission-mode "${RC_PERMISSION_MODE:-acceptEdits}"
+    fi
+    if [ "$dry" = 1 ]; then rclog "would resume $want ($id) in $dir: $*"; continue; fi
+    rclog "resuming $want ($id) in $dir: $*"
+    ( cd "$dir" && "$@" 2>&1 | tr -d '\033' | head -1 | tee -a "$log" )
+  done
+}
+
+if [ "${1:-}" = "autoresume" ]; then
+  rc_autoresume "${2:-}"; exit $?
+fi
+
+# The host draws a full-screen TUI. Run it on its own pseudo-terminal (script) and
+# keep that output in a file, so the container log (podman logs) only gets
+# plain one-line status messages instead of clear-screen escape codes.
+claude_host() {
+  local rc
+  RC_LOG="${RC_LOG:-/var/log/claude-rc.log}"
+  [ -w "$RC_LOG" ] || [ -w "$(dirname "$RC_LOG")" ] || RC_LOG="$HOME/.claude/claude-rc.log"
+  cd "${RC_DIR:-/workspace}" || exit 1
+  # Once per boot (/run is a tmpfs), not at every restart of this service.
+  export RC_AUTORESUME_DONE=1   # tells an older ~/.profile hook, if present, not to repeat this
+  if [ "${RC_AUTORESUME:-1}" = 1 ] && [ ! -e "$XDG_RUNTIME_DIR/rc-autoresumed" ]; then
+    : > "$XDG_RUNTIME_DIR/rc-autoresumed"; rc_autoresume
+  fi
+  echo "starting claude remote-control (name=${RC_NAME:-claude-dev}, spawn=${RC_SPAWN:-same-dir}); TUI output: $RC_LOG"
+  # There is no consent flag, so answer the "Enable Remote Control? (y/n)" prompt via stdin.
+  # The log is truncated on each (re)start so it cannot grow without bound.
+  script -q -e -f -c "printf 'y\\n' | claude remote-control --name '${RC_NAME:-claude-dev}' \
+      --spawn '${RC_SPAWN:-same-dir}' --capacity '${RC_CAPACITY:-8}' \
+      --permission-mode '${RC_PERMISSION_MODE:-acceptEdits}'" "$RC_LOG" </dev/null >/dev/null 2>&1 & sp=$!
+  trap 'kill -TERM "$sp" 2>/dev/null; wait "$sp"; exit 0' TERM INT
+  wait "$sp"; rc=$?
+  echo "claude remote-control exited (rc=$rc); last lines:"
+  tail -n 5 "$RC_LOG" | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\x1b\][^\x07]*\x07//g; s/\r//g' | grep -v '^[[:space:]]*$' | tail -n 3
+  echo "retrying in 30s"
+  sleep 30 & sp=$!; wait "$sp"
+  exit "$rc"
+}
+
+opencode_server() {
+  cd "${OPENCODE_DIR:-/workspace}" || exit 1
+  [ -n "${OPENCODE_SERVER_PASSWORD:-}" ] || echo "OPENCODE_SERVER_PASSWORD is empty: OpenCode generates a password and prints it below"
+  echo "starting opencode serve on port ${OPENCODE_PORT:-4096}"
+  exec opencode serve --hostname 0.0.0.0 --port "${OPENCODE_PORT:-4096}" ${OPENCODE_CORS:+--cors "$OPENCODE_CORS"}
+}
+
+export TERM="${TERM:-xterm-256color}"
+case "${1:-}" in
+  claude)   claude_host;;
+  opencode) opencode_server;;
+  gitsetup) git_setup;;
+  *) echo "usage: entrypoint.sh claude|opencode|autoresume [--dry-run] (as root, with no argument: start everything)" >&2; exit 2;;
+esac

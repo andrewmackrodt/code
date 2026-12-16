@@ -1,0 +1,5 @@
+# NVIDIA GPU, through the NVIDIA Container Toolkit (CDI). No build arg needed.
+services:
+  code:
+    devices:
+      - nvidia.com/gpu=all

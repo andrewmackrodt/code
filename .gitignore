@@ -1,0 +1,26 @@
+data/
+.env
+.env.tmp
+docker-compose.override.yml
+docker-compose.override.yml.bak*
+
+# Editors and IDEs
+.idea/
+*.iml
+.vscode/
+*.code-workspace
+.vs/
+.fleet/
+.zed/
+*.sublime-project
+*.sublime-workspace
+.project
+.settings/
+.classpath
+*.swp
+*.swo
+*~
+
+# Operating systems
+.DS_Store
+Thumbs.db

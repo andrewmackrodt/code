@@ -1,0 +1,81 @@
+---
+# The code container, for rootless Podman (podman-compose). See README.md for host setup.
+#
+# No devices here: GPU and KVM access is in docker-compose.{nvidia,amd,kvm}.yml. ./setup.sh writes the ones
+# this host needs to docker-compose.override.yml, which is loaded automatically.
+
+# Newer podman-compose versions create a pod by default, which can't be combined with userns_mode.
+x-podman:
+  in_pod: false
+
+services:
+  code:
+    container_name: code
+    hostname: code-${RC_NAME:-docker}
+    image: code:latest
+    build:
+      context: contexts/code
+      args:
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-latest}
+        GPU_GROUPS: ${GPU_GROUPS:-0}
+        KISAK_PPA: ${KISAK_PPA:-0}
+        NODE_MAJOR: ${NODE_MAJOR:-26}
+        OPEN_CODE_VERSION: ${OPEN_CODE_VERSION:-latest}
+        RENDER_GID: ${RENDER_GID:-990}
+        ROCM: ${ROCM:-0}
+        USER_GID: ${PGID:-1000}
+        USER_UID: ${PUID:-1000}
+        VIDEO_GID: ${VIDEO_GID:-44}
+    # your host user = dev in the container (files in ./data have your uid); the entrypoint starts as
+    # the container's root, which is an unprivileged subordinate id on the host
+    user: root
+    userns_mode: "keep-id:uid=${PUID:-1000},gid=${PGID:-1000}"
+    ports:
+      - "${OPENCODE_BIND:-127.0.0.1}:4096:4096"
+      - "${SSH_PORT:-2222}:22"
+    shm_size: 1g
+    # 0 = no limit
+    cpus: ${CPU_LIMIT:-0}
+    mem_limit: ${MEMORY_LIMIT:-0}
+    environment:
+      - TZ=${TZ:-UTC}
+      # what to start: 1 or empty; with all three empty the container exits with an error
+      - ENABLE_CLAUDE=${ENABLE_CLAUDE:-}
+      - ENABLE_OPENCODE=${ENABLE_OPENCODE:-}
+      - ENABLE_SSH=${ENABLE_SSH:-}
+      # an inner dockerd (Sysbox only, not under rootless Podman); Podman's Docker-compatible API socket
+      # (the podman/docker commands work without it)
+      - ENABLE_DOCKER=${ENABLE_DOCKER:-}
+      - ENABLE_PODMAN=${ENABLE_PODMAN:-}
+      - GIT_USER_EMAIL=${GIT_USER_EMAIL:-}
+      - GIT_USER_NAME=${GIT_USER_NAME:-}
+      - OPENCODE_CORS=${OPENCODE_CORS:-}
+      - OPENCODE_DIR=/workspace
+      - OPENCODE_SERVER_PASSWORD=${OPENCODE_SERVER_PASSWORD:-}
+      - RC_CAPACITY=8
+      - RC_CLAUDE_MD_OVERWRITE=1
+      # both agents start here: sessions/ and shared/ have to be inside their project directory
+      - RC_DIR=/workspace
+      - RC_NAME=${RC_NAME:-docker}
+      - RC_PERMISSION_MODE=auto
+      - RC_SPAWN=same-dir
+      - RC_SSH_AUTHORIZED_KEYS=${SSH_AUTHORIZED_KEYS:-}
+    tmpfs:
+      - /run
+      - /run/lock
+    volumes:
+      - ./data/code/shared:/workspace/shared
+      - code_home:/home/dev
+      - code_containers:/home/dev/.local/share/containers
+      # a folder on the host, or the volume below
+      - ${SESSIONS_DIR:-code_sessions}:/workspace/sessions
+      - code_ssh:/etc/ssh/keys
+    # podman-restart.service starts only "always" containers at boot
+    restart: always
+    stop_grace_period: 45s
+
+volumes:
+  code_containers:
+  code_home:
+  code_sessions:
+  code_ssh:
