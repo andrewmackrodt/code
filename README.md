@@ -445,7 +445,8 @@ paired device. With Traefik, add these labels:
   name. The address ranges do that. Check it once from outside, e.g. a phone on mobile data without a VPN: it has to
   say `Forbidden`. If it doesn't, your router hides the addresses of visitors, and this doesn't protect anything.
 - Away from home, use a VPN that leads to your network, such as a Tailscale subnet router, and let the name resolve to the
-  proxy's local address. If Tailscale runs on the proxy's own machine, add its range too: `100.64.0.0/10`.
+  proxy's local address. If the proxy's log shows the phone with its Tailscale address, `100.x.x.x`, add that range to the
+  label too: `100.64.0.0/10`.
 
 Then ask for a QR code, and scan it with the app:
 
