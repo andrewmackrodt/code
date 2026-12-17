@@ -1,0 +1,5 @@
+# OpenCode's port (ENABLE_OPENCODE).
+services:
+  code:
+    ports:
+      - "${OPENCODE_BIND:-127.0.0.1}:4096:4096"

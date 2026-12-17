@@ -2,8 +2,8 @@
 # The code container, for rootless Podman (podman-compose) as it is. See README.md for host setup.
 #
 # What Docker needs is in docker-compose.{docker,docker-nvidia,sysbox,sysbox-amd}.yml, and GPU and KVM access in
-# docker-compose.{nvidia,amd,kvm}.yml. ./setup.sh writes what this host needs to docker-compose.override.yml, which is
-# loaded automatically.
+# docker-compose.{nvidia,amd,kvm}.yml. The ports of the services are in docker-compose.{opencode,orca,ssh}.yml.
+# ./setup.sh writes what this host needs to docker-compose.override.yml, which is loaded automatically.
 
 # Newer podman-compose versions create a pod by default, which can't be combined with userns_mode.
 x-podman:
@@ -33,10 +33,6 @@ services:
     # the container's root, which is an unprivileged subordinate id on the host (not with Docker's own runtime)
     user: root
     userns_mode: "keep-id:uid=${PUID:-1000},gid=${PGID:-1000}"
-    ports:
-      - "${OPENCODE_BIND:-127.0.0.1}:4096:4096"
-      - "${ORCA_BIND:-127.0.0.1}:6768:6768"
-      - "${SSH_PORT:-2222}:22"
     shm_size: 1g
     # 0 = no limit
     cpus: ${CPU_LIMIT:-0}

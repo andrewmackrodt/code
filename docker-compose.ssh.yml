@@ -1,0 +1,5 @@
+# The SSH server's port (ENABLE_SSH).
+services:
+  code:
+    ports:
+      - "${SSH_PORT:-2222}:22"

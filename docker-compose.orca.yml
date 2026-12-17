@@ -1,0 +1,5 @@
+# Orca's port (ENABLE_ORCA).
+services:
+  code:
+    ports:
+      - "${ORCA_BIND:-127.0.0.1}:6768:6768"

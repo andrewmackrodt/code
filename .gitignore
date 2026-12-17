@@ -3,6 +3,7 @@ data/
 .env.tmp
 docker-compose.override.yml
 docker-compose.override.yml.bak*
+.docker-compose.override.generated.yml
 
 # Editors and IDEs
 .idea/

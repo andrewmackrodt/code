@@ -110,10 +110,14 @@ sudo loginctl enable-linger "$USER" && systemctl --user enable podman-restart.se
 | File | Contents |
 |---|---|
 | `.env` | Settings, created from [.env.sample](.env.sample), which describes each one |
-| `docker-compose.override.yml` | What Docker needs, the GPU and KVM devices to pass in, and an in-memory `/tmp`; loaded automatically |
+| `docker-compose.override.yml` | What Docker needs, the GPU and KVM devices to pass in, an in-memory `/tmp`, and the ports of the services you enable; loaded automatically |
 
 Run it again at any time to change your answers. It offers the current settings as defaults and keeps everything
 in `.env` that it doesn't ask about. It never builds or starts anything, and only its `doctor` uses `sudo`.
+
+You can add your own settings to `docker-compose.override.yml`, such as labels or another folder to mount. The next run keeps
+them. If they can't be combined with the new answers, e.g. because both change the same lines, it saves your file as
+`docker-compose.override.yml.bak`, says so, and starts a new one.
 
 ```
 ./setup.sh [--engine podman|docker] [--runtime runc|sysbox-runc] [--gpu nvidia|amd|none] [--yes]
@@ -230,8 +234,7 @@ Every image has Mesa with its OpenGL and Vulkan drivers, so graphics programs al
 software. Ubuntu's updates keep that Mesa reasonably current. Choose the kisak-mesa PPA if you need a newer one,
 for instance for a recent AMD card.
 
-For an Intel GPU, choose `none` and add `/dev/dri` to the devices in `docker-compose.override.yml`. Running
-`setup.sh` again overwrites that file unless you remove its first line, in which case it makes a backup.
+For an Intel GPU, choose `none` and add `/dev/dri` to the devices in `docker-compose.override.yml`.
 
 Check what the container sees:
 
@@ -296,7 +299,10 @@ sudo udevadm control --reload && sudo udevadm trigger
 | Podman API socket | `ENABLE_PODMAN=1` | `/run/user/<uid>/podman/podman.sock`, inside the container |
 | Docker daemon | `ENABLE_DOCKER=1` | Inside the container; only with the Sysbox runtime |
 
-At least one of the first four is required; SSH alone is fine. Show or restart services with:
+At least one of the first four is required; SSH alone is fine. Turn them on and off with `./setup.sh`: it also publishes their
+ports, and only those of the services that are on. After changing a setting by hand in `.env`, run `./setup.sh --yes`.
+
+Show or restart services with:
 
 ```bash
 podman exec code supervisorctl status
@@ -328,7 +334,7 @@ podman exec -it -u dev -w /workspace code codex
 Orca shows Claude Code, Codex, OpenCode and Antigravity side by side in a browser, each in its own git worktree. It runs the
 CLIs that are in this image, with the logins you made in [Quick start](#quick-start). Its server is still in beta.
 
-1. Set `ENABLE_ORCA=1`, in `./setup.sh` or `.env`, then build the image again and recreate the container. It adds about
+1. Say yes to Orca in `./setup.sh`, then build the image again and recreate the container. It adds about
    290 MB, so it is only in images that are built with this setting.
 2. If the container runs on another machine, set up a [reverse proxy](#orca-behind-a-reverse-proxy), or forward the port to
    yours. This can go through the container's SSH server:
@@ -578,6 +584,9 @@ podman-compose build --no-cache
 
 Then recreate the container as shown under [Configuration](#configuration).
 
+After updating this repository itself (`git pull`), run `./setup.sh --yes` first: it keeps your answers, and adds what is new
+to `docker-compose.override.yml`.
+
 ## Architectures
 
 The image builds on amd64 and arm64, with two differences on arm64:
@@ -594,6 +603,7 @@ The image builds on amd64 and arm64, with two differences on arm64:
 | `invalid userns mode: keep-id` | Docker needs the file that `setup.sh` writes: run `./setup.sh --engine docker` |
 | `vulkaninfo` only lists `llvmpipe` | No GPU is passed in, or its [device permissions](#device-permissions) are too strict |
 | `claude` keeps restarting | Not logged in, or `Workspace not trusted`: see steps 4 and 5 of [Quick start](#quick-start); details are in `/var/log/claude-rc.log` in the container |
+| Nothing answers on a service's port | The service was turned on in `.env` by hand, so its port isn't published: run `./setup.sh --yes` and recreate the container |
 | SSH rejects your key | It is missing from `SSH_AUTHORIZED_KEYS`, or the container wasn't recreated after adding it |
 | The log says that `Orca is not in this image` | It was built without `ENABLE_ORCA=1`: run `podman-compose build` and recreate the container |
 | Orca's page doesn't connect | The link was made for another address, the page is not on HTTPS or `localhost`, or the proxy doesn't pass WebSockets on: see [Orca](#orca) |
@@ -617,6 +627,9 @@ docker-compose.nvidia.yml
 docker-compose.amd.yml
 docker-compose.kvm.yml
 docker-compose.tmpfs.yml
+docker-compose.opencode.yml
+docker-compose.orca.yml
+docker-compose.ssh.yml
 contexts/code/
   Dockerfile                  the image
   entrypoint.sh               root-only setup, then the services
