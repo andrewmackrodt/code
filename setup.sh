@@ -131,17 +131,77 @@ write_override() (
 # without_marker FILE: prints it without the first line that this script writes, which changes with the engine and the GPU
 without_marker() { awk -v marker="$MARKER" 'NR == 1 && index($0, marker) == 1 { next } { print }' "$1"; }
 
-# unique_keys FILE: false if a service or the file itself has a key twice, which YAML doesn't allow
-unique_keys() {
+# merge_override OLD NEW FILE: prints FILE, an edited OLD, with only what changed from OLD to NEW. Everything else in it stays
+# as it is. Works line by line for each key of the code service, and for the list of volumes at the end. Fails when FILE is
+# written in a way that this can't add to.
+merge_override() {
   awk '
-    /^[a-z]/     { if (seen[$1]++) bad = 1; block = $1 }
-    /^  [a-z]/   { block = NR }
-    /^    [a-z]/ { if (seen[block, $1]++) bad = 1 }
-    END          { exit bad }' "$1"
+    function fail() { failed = 1; exit 1 }
+    function indent(line) { match(line, /^ */); return RLENGTH }
+    FNR == 1 { file++; top = service = key = "" }
+    {
+      head = 0
+      if ($0 ~ /^[a-z]/) { top = $1; service = key = ""; if (top == "volumes:") { key = "/volumes"; head = 1 } }
+      else if (top == "services:" && $0 ~ /^  [^ #]/) { service = $1; key = "" }
+      else if (service == "code:" && $0 ~ /^    [^ #-]/) { key = $1; head = 1 }
+      content = $0 !~ /^ *(#|$)/
+    }
+    file < 3 {
+      if (key == "" || !content) next
+      if (head) { heads[file, key] = $0; if (file == 2) order[++keys] = key }
+      else { items[file, key, $0] = 1; count[file, key]++; if (file == 2) { list[key, ++n[key]] = $0 } }
+      next
+    }
+    {
+      max = NR
+      if (service == "code:" && content) { code_end = NR; if (key == "") code_at = NR }
+      if (key != "" && head) {
+        old = heads[1, key]; new = heads[2, key]
+        if (old != "" && $0 == old && new != old && !count[1, key]) { if (new == "") next; $0 = new }
+        head_at[key] = NR
+        inline[key] = $0 !~ /:[ \t]*(#.*)?$/
+      } else if (key != "" && content) {
+        if (((1, key, $0) in items) && !((2, key, $0) in items)) next
+        have[key, $0] = 1; left[key]++; last[key] = NR
+        if (!(key in depth)) depth[key] = indent($0)
+      }
+      lines[NR] = $0
+    }
+    END {
+      if (failed) exit 1
+      for (k in head_at) if (!left[k] && !inline[k]) { lines[head_at[k]] = ""; gone[head_at[k]] = 1; delete head_at[k] }
+      for (i = 1; i <= keys; i++) {
+        k = order[i]; added = ""
+        for (j = 1; j <= n[k]; j++) {
+          line = list[k, j]
+          if (((1, k, line) in items) || ((k, line) in have)) continue
+          if ((k in head_at) && (inline[k] || (j == 1 || added == "") && depth[k] != indent(line))) fail()
+          added = added line "\n"
+        }
+        if (k in head_at) { if (added != "") after[last[k]] = after[last[k]] added }
+        else if (added != "" || (!n[k] && heads[1, k] == "")) {
+          if (k == "/volumes") tail = "\n" heads[2, k] "\n" added
+          else ending = ending heads[2, k] "\n" added
+        }
+      }
+      if (!code_at) fail()
+      empty = (ending == ""); for (k in head_at) if (k != "/volumes") empty = 0
+      lines[code_at] = empty ? "  code: {}" : "  code:"
+      for (i = 1; i <= max; i++) {
+        if ((i in lines) && !(i in gone)) print lines[i]
+        if (i in after) printf "%s", after[i]
+        if (i == code_end) printf "%s", ending
+      }
+      printf "%s", tail
+    }' "$1" "$2" "$3"
 }
 
-# The enabled services whose port is not in the override file
+# PUBLISH_PORTS in .env: on unless it is turned off
+publish_ports() { case $(env_get PUBLISH_PORTS) in 0|false|no|off) return 1 ;; esac; }
+
+# The enabled services whose port should be in the override file, but isn't
 unpublished() {
+  publish_ports || return 0
   for service in OPENCODE:4096 ORCA:6768 SSH:22; do
     case $(env_get "ENABLE_${service%:*}") in 1|true|yes|on) ;; *) continue ;; esac
     grep -qE "^ *- .*:${service#*:}[\"']?\$" "$OVERRIDE" 2>/dev/null || printf ' %s' "ENABLE_${service%:*}"
@@ -611,7 +671,7 @@ cd "$(dirname "$0")"
 [ "$(id -u)" != 0 ] || die "run this as the user that will run the container, not as root"
 
 umask 077   # .env can hold a password
-trap 'rm -f "$ENV_TMP" "$ENV_TMP.new" "$OVERRIDE.tmp" "$OVERRIDE.merge" "$OVERRIDE.tmp.merge" "$GENERATED.merge"' EXIT
+trap 'rm -f "$ENV_TMP" "$ENV_TMP.new" "$OVERRIDE.tmp" "$OVERRIDE.merge" "$OVERRIDE.tmp.merge" "$GENERATED.merge" "$OVERRIDE.merged"' EXIT
 trap 'exit 130' INT TERM
 
 first_run=0
@@ -786,7 +846,8 @@ if [ -n "$opencode" ] && [ -z "$(env_get OPENCODE_SERVER_PASSWORD)" ]; then
   save OPENCODE_SERVER_PASSWORD "$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | dd bs=1 count=32 2>/dev/null)"
 fi
 
-write_override "$engine" "$runtime" "$gpu" "$kvm" "$tmp_size" "$opencode" "$orca" "$ssh" > "$OVERRIDE.tmp"
+if publish_ports; then set -- "$opencode" "$orca" "$ssh"; else set -- '' '' ''; fi
+write_override "$engine" "$runtime" "$gpu" "$kvm" "$tmp_size" "$@" > "$OVERRIDE.tmp"
 chmod 644 "$OVERRIDE.tmp"
 
 # Changes that were made to the file by hand are kept: they are what differs from the version written last time.
@@ -800,7 +861,7 @@ if [ -f "$OVERRIDE" ]; then
   fi
   for file in "$OVERRIDE" "$GENERATED" "$OVERRIDE.tmp"; do without_marker "$file" > "$file.merge"; done
   if [ -z "$backup" ] && ! cmp -s "$OVERRIDE.merge" "$GENERATED.merge"; then
-    if git merge-file "$OVERRIDE.merge" "$GENERATED.merge" "$OVERRIDE.tmp.merge" 2>/dev/null && unique_keys "$OVERRIDE.merge"; then
+    if merge_override "$GENERATED.merge" "$OVERRIDE.tmp.merge" "$OVERRIDE.merge" > "$OVERRIDE.merged"; then
       kept=1
     else
       backup=1
@@ -813,7 +874,7 @@ if [ -n "$backup" ]; then
   mv "$OVERRIDE" "$backup"
 fi
 cp "$OVERRIDE.tmp" "$GENERATED"
-if [ -n "$kept" ]; then { head -n 1 "$GENERATED"; cat "$OVERRIDE.merge"; } > "$OVERRIDE.tmp"; fi
+if [ -n "$kept" ]; then { head -n 1 "$GENERATED"; cat "$OVERRIDE.merged"; } > "$OVERRIDE.tmp"; fi
 mv "$OVERRIDE.tmp" "$OVERRIDE"
 mv "$ENV_TMP" "$ENV_FILE"
 (umask 022; mkdir -p data/code/shared)
@@ -821,11 +882,12 @@ mv "$ENV_TMP" "$ENV_FILE"
 echo
 echo "Wrote $ENV_FILE and $OVERRIDE ($engine${runtime:+ with $runtime}, GPU: $gpu, KVM: $([ -n "$kvm" ] && echo yes || echo no))."
 echo "Limits: ${cpus:-all} CPUs, ${memory:-all} memory. /tmp: ${tmp_size:-on disk}${tmp_size:+ in memory}."
+publish_ports || echo "No ports are published, as PUBLISH_PORTS is off in $ENV_FILE."
 [ -z "$kept" ] || echo "Kept your own changes to $OVERRIDE."
 [ -z "$backup" ] || echo "Your previous $OVERRIDE is now $backup. Anything you added to it is not in the new one: copy it over."
 [ -z "$new_password" ] || echo "Generated an OpenCode password: see OPENCODE_SERVER_PASSWORD in $ENV_FILE."
 if [ -n "$ssh" ]; then
-  if [ -n "$ssh_keys" ]; then echo "SSH login on port $ssh_port is allowed for: $ssh_keys"
+  if [ -n "$ssh_keys" ]; then echo "SSH login$(! publish_ports || echo " on port $ssh_port") is allowed for: $ssh_keys"
   else echo "No SSH key is set: nobody can log in until SSH_AUTHORIZED_KEYS has one."
   fi
 fi

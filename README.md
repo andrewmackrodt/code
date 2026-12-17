@@ -115,8 +115,8 @@ sudo loginctl enable-linger "$USER" && systemctl --user enable podman-restart.se
 Run it again at any time to change your answers. It offers the current settings as defaults and keeps everything
 in `.env` that it doesn't ask about. It never builds or starts anything, and only its `doctor` uses `sudo`.
 
-You can add your own settings to `docker-compose.override.yml`, such as labels or another folder to mount. The next run keeps
-them. If they can't be combined with the new answers, e.g. because both change the same lines, it saves your file as
+You can add your own settings to `docker-compose.override.yml`, such as labels or another folder to mount. The next run changes
+only its own lines in that file. If it can't, e.g. because you wrote a list as `[a, b]`, it saves your file as
 `docker-compose.override.yml.bak`, says so, and starts a new one.
 
 ```
@@ -301,6 +301,9 @@ sudo udevadm control --reload && sudo udevadm trigger
 
 At least one of the first four is required; SSH alone is fine. Turn them on and off with `./setup.sh`: it also publishes their
 ports, and only those of the services that are on. After changing a setting by hand in `.env`, run `./setup.sh --yes`.
+
+With `PUBLISH_PORTS=0` in `.env`, it publishes none at all. That is for a reverse proxy that reaches the container at its own
+address, such as Traefik with Docker. SSH then isn't reachable from outside either.
 
 Show or restart services with:
 
