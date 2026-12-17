@@ -545,6 +545,9 @@ little more space than its working files, which are never shared. You can delete
 
 `~/.claude.json` is a link to `~/.claude/.claude.json`, so that all of Claude Code's data is in its volume.
 
+On btrfs, `setup.sh` makes `data/code/shared` a subvolume, so that snapshots of the host (Timeshift, for example) leave
+it out. It is then not in those backups either.
+
 The services use `/workspace` as their project directory, so they can read and share files from either folder without
 extra permissions. Files placed directly in `/workspace` are lost when the container is recreated.
 

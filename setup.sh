@@ -877,7 +877,16 @@ cp "$OVERRIDE.tmp" "$GENERATED"
 if [ -n "$kept" ]; then { head -n 1 "$GENERATED"; cat "$OVERRIDE.merged"; } > "$OVERRIDE.tmp"; fi
 mv "$OVERRIDE.tmp" "$OVERRIDE"
 mv "$ENV_TMP" "$ENV_FILE"
-(umask 022; mkdir -p data/code/shared)
+# On btrfs it is a subvolume, as snapshots of the filesystem it is on (Timeshift, for example) leave those out:
+# builds in it would take up space until the last snapshot with them is gone. One that exists is left as it is.
+(
+  umask 022
+  mkdir -p data/code
+  if [ ! -e data/code/shared ] && has btrfs && [ "$(stat -f -c %T data/code 2>/dev/null)" = btrfs ]; then
+    btrfs subvolume create data/code/shared > /dev/null 2>&1 || true
+  fi
+  mkdir -p data/code/shared
+)
 
 echo
 echo "Wrote $ENV_FILE and $OVERRIDE ($engine${runtime:+ with $runtime}, GPU: $gpu, KVM: $([ -n "$kvm" ] && echo yes || echo no))."
