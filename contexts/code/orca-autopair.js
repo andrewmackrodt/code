@@ -3,6 +3,10 @@
 //   /      goes to Orca, after pairing this browser if it isn't yet
 //   /pair  always pairs this browser again, e.g. after its access was revoked
 // It has no login itself: whoever can reach this port can get in.
+//
+// Phones can't pass that login. They have a port of their own, 6766, which the proxy can serve without it under another
+// name. It only passes WebSocket connections on to Orca, which closes those that aren't from a paired device. Pages, and
+// /pair, are not on it.
 'use strict'
 const http = require('node:http')
 const net = require('node:net')
@@ -62,7 +66,7 @@ const server = http.createServer((req, res) => {
   req.pipe(request)
 })
 
-server.on('upgrade', (req, client, head) => {
+function tunnel(req, client, head) {
   const orca = net.connect(upstream, () => {
     const headers = []
     for (let i = 0; i < req.rawHeaders.length; i += 2) headers.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`)
@@ -75,6 +79,15 @@ server.on('upgrade', (req, client, head) => {
     one.on('error', () => other.destroy())
     one.on('close', () => other.destroy())
   }
+}
+
+server.on('upgrade', tunnel)
+
+const phones = http.createServer((req, res) => answer(res, 426, 'text/plain', 'Only for the Orca app.'))
+phones.on('upgrade', (req, client, head) => {
+  if (req.method !== 'GET' || (req.headers.upgrade || '').toLowerCase() !== 'websocket') return client.destroy()
+  tunnel(req, client, head)
 })
 
 server.listen(6768, '0.0.0.0', () => console.log(`pairing browsers automatically at ${site.origin}`))
+phones.listen(6766, '0.0.0.0', () => console.log('passing phones on to Orca on port 6766'))

@@ -419,11 +419,41 @@ shows no projects, e.g. because its access was revoked, open `/pair` at the same
 **The proxy is then the only protection.** Whoever can reach port 6768 without going through it gets full access to the
 container, so:
 
-- Let the login cover the whole host name, without exceptions for any path.
+- Let the login cover the whole host name, without exceptions for any path. [Phones](#phones) get another name.
 - Keep `ORCA_BIND` at `127.0.0.1` if the proxy runs on this host. If it doesn't, use a firewall on this host that only lets the
   proxy reach the port.
 - To remove someone, take them out of the proxy's login and also run `orca-ide pair revoke <id>`, which ends open connections.
   Revoking alone isn't enough, as they would be paired again.
+
+#### Phones
+
+The Orca app can't get past a login in the proxy, and with `ORCA_AUTO_PAIR_URL` set, Orca's own settings refuse to make a code
+for it ("This host only listens on itself"). Give phones a host name of their own, without the login, that only private
+addresses can open. It goes to port 6766, which only passes WebSocket connections on, and Orca closes those that aren't from a
+paired device. With Traefik, add these labels:
+
+```yaml
+- traefik.http.routers.orca-rc.rule=Host(`orca-rc.example.com`)
+- traefik.http.routers.orca-rc.middlewares=orca-rc
+- traefik.http.routers.orca-rc.service=orca-rc
+- traefik.http.middlewares.orca-rc.ipAllowList.sourceRange=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8
+- traefik.http.services.orca-rc.loadBalancer.server.port=6766
+```
+
+- **Never use port 6768 for this name.** It gives access without a link.
+- A DNS name that points to a local address doesn't keep others out by itself: anyone can ask your public address for that
+  name. The address ranges do that. Check it once from outside, e.g. a phone on mobile data without a VPN: it has to
+  say `Forbidden`. If it doesn't, your router hides the addresses of visitors, and this doesn't protect anything.
+- Away from home, use a VPN that leads to your network, such as a Tailscale subnet router, and let the name resolve to the
+  proxy's local address. If Tailscale runs on the proxy's own machine, add its range too: `100.64.0.0/10`.
+
+Then ask for a QR code, and scan it with the app:
+
+```bash
+podman exec -u dev code orca-ide pair --mobile --address https://orca-rc.example.com
+```
+
+If you lose a phone, run `orca-ide pair revoke <id>`.
 
 ### Runners
 
@@ -610,6 +640,7 @@ The image builds on amd64 and arm64, with two differences on arm64:
 | SSH rejects your key | It is missing from `SSH_AUTHORIZED_KEYS`, or the container wasn't recreated after adding it |
 | The log says that `Orca is not in this image` | It was built without `ENABLE_ORCA=1`: run `podman-compose build` and recreate the container |
 | Orca's page doesn't connect | The link was made for another address, the page is not on HTTPS or `localhost`, or the proxy doesn't pass WebSockets on: see [Orca](#orca) |
+| Orca says `This host only listens on itself` when adding a phone | `ORCA_AUTO_PAIR_URL` is set: see [Phones](#phones) |
 | Orca opens but shows no projects | The link was already used by another browser, or its access was revoked: ask for a new link, or open `/pair` with `ORCA_AUTO_PAIR_URL` |
 | `runner ls` says `Permission denied` | The runner doesn't have the key from `runner key` in `SSH_AUTHORIZED_KEYS`, or wasn't recreated after adding it |
 | The container stops or a build is killed without an error | Out of memory: raise `MEMORY_LIMIT`, or lower `TMP_SIZE` or the number of parallel jobs |
@@ -639,7 +670,7 @@ contexts/code/
   supervisord.conf            service definitions
   session.sh                  the `session` command
   runner.sh                   the `runner` command
-  orca-autopair.js            lets browsers into Orca without a link, behind a login of your own
+  orca-autopair.js            lets browsers into Orca without a link, behind a login of your own; the port for phones
   docker-wrapper.sh           `docker`: the Docker daemon if it runs, else Podman
   workspace-CLAUDE.md         instructions for agents in the container
   cargo-config.toml           Cargo settings for every project (linkers)

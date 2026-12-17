@@ -132,7 +132,8 @@ if [ "$(id -u)" = 0 ]; then
   sv() { if enabled "${1:-}"; then echo true; else echo false; fi; }
   export RC_USER RC_HOME RC_RUNTIME="/run/user/$RC_UID"
   export SV_CLAUDE=$(sv "${ENABLE_CLAUDE:-}") SV_OPENCODE=$(sv "${ENABLE_OPENCODE:-}") SV_ORCA=$(sv "${ENABLE_ORCA:-}") SV_SSH=$(sv "${ENABLE_SSH:-}")
-  # With automatic pairing, orca-autopair.js takes Orca's port, and Orca one that only this container can reach.
+  # With automatic pairing, orca-autopair.js takes Orca's port and one for phones. Orca gets one that only this container
+  # can reach.
   export SV_ORCA_AUTOPAIR=false ORCA_INTERNAL_PORT=
   if [ "$SV_ORCA" = true ] && [ -n "${ORCA_AUTO_PAIR_URL:-}" ]; then
     if [[ "$ORCA_AUTO_PAIR_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]]; then SV_ORCA_AUTOPAIR=true ORCA_INTERNAL_PORT=6767

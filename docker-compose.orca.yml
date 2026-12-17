@@ -1,5 +1,6 @@
-# Orca's port (ENABLE_ORCA).
+# Orca's port (ENABLE_ORCA), and the one for phones, which is only used with ORCA_AUTO_PAIR_URL.
 services:
   code:
     ports:
       - "${ORCA_BIND:-127.0.0.1}:6768:6768"
+      - "${ORCA_BIND:-127.0.0.1}:6766:6766"
