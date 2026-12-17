@@ -7,13 +7,18 @@ set -euo pipefail
 SESSIONS="${SESSIONS_ROOT:-/workspace/sessions}"
 CONFIG=/etc/ssh/ssh_config.d/20-runners.conf
 KEY="$HOME/.ssh/id_ed25519_runner"
+# On a runner: who holds this lock may run a job. If a project has a lock of its own there, make this a link to that file.
+LOCK=/workspace/shared/runner.lock
 
 usage() {
   cat >&2 <<'USAGE'
 usage:
-  runner ls                              list the runners, after this machine: CPUs, memory, GPU, load, free disk
-  runner run <name> [-n] <command> ...   copy this clone to the runner and run a command there, in the same folder
-                                         -n = don't copy first. For shell syntax, give the command as one argument.
+  runner ls                              list the runners, after this machine: CPUs, memory, GPU, load, free disk, queue
+  runner run <name> [-n] [--now] <command> ...
+                                         copy this clone to the runner and run a command there, in the same folder.
+                                         One command runs at a time, and others wait for it.
+                                         -n = don't copy first; --now = don't wait, for a command that needs few CPUs.
+                                         For shell syntax, give the command as one argument.
   runner sync <name>                     only copy this clone
   runner get <name> <path> ...           copy files or folders back, to the same place in this clone
   runner forward <name> <port> [local]   reach a port of the runner on localhost here, until this is stopped
@@ -52,14 +57,22 @@ find_clone() {
 # The copy is made from git's list of files and not from the folder, so that a runner keeps its own build folders.
 # rsync can't delete with such a list. Therefore, the runner keeps the list too, and deletes what was in the previous
 # one and isn't in the new one: only files that came from here.
+# The first copy of a clone starts from the newest copy of the same repository that the runner has, so that only the
+# differences are sent. It copies files from that one, and doesn't link them: both can be changed afterwards.
 sync_clone() {
-  local tmp rc=0
+  local tmp old rc=0
   tmp=$(mktemp)
   { git -C "$top" ls-files -z -c --recurse-submodules
     git -C "$top" ls-files -z -o --exclude-standard
   } | (cd "$top" && perl -0ne 'chomp; print "$_\0" if !m{/$} && lstat') | LC_ALL=C sort -zu > "$tmp"
-  { on "$1" '
+  { old=$(on "$1" '
       set -e
+      if [ ! -e "$1" ]; then
+        for other in $(ls -t "${2%/*/*}"/*/"${2##*/}" 2> /dev/null); do
+          other=${other%.files}; other="$3/${other#"${2%/*/*}/"}"
+          if [ -d "$other" ]; then echo "$other"; break; fi
+        done
+      fi
       mkdir -p "$1" "${2%/*}"; touch "$2"; cat > "$2.new"; cd "$1"
       LC_ALL=C comm -z -23 "$2" "$2.new" > "$2.old"
       xargs -0r rm -f -- < "$2.old"
@@ -67,23 +80,42 @@ sync_clone() {
       { xargs -0r dirname -z -- | sort -zu | grep -zvx "[.]" | xargs -0r rmdir -p --ignore-fail-on-non-empty --; } < "$2.old" 2> /dev/null || true
       rm -f "$2.old"
       # Until the copy is complete, both lists count.
-      LC_ALL=C sort -zu -o "$2" "$2" "$2.new"' "$top" "$list" < "$tmp" \
-    && rsync -a --from0 --files-from="$tmp" "$top/" "$1:$top/" \
+      LC_ALL=C sort -zu -o "$2" "$2" "$2.new"' "$top" "$list" "$SESSIONS" < "$tmp") \
+    && rsync -a ${old:+"--copy-dest=$old"} --from0 --files-from="$tmp" "$top/" "$1:$top/" \
     && on "$1" 'mv "$1.new" "$1"' "$list" < /dev/null; } || rc=$?
   rm -f "$tmp"
   [ "$rc" = 0 ] || die "could not copy $top to $1"
 }
 
+# Run on a runner, before a command that has to wait for its turn: says what it waits for.
+QUEUE='
+  lock=$1; shift
+  [ -e "$lock" ] || : >> "$lock"
+  if ! flock -n "$lock" true; then
+    pid=$(lslocks -rno PID,INODE | awk -v i="$(stat -Lc %i "$lock")" "\$2 == i { print \$1; exit }")
+    what=$(tr "\0" " " < "/proc/$pid/cmdline" 2> /dev/null | cut -c 1-120) || true
+    echo "runner: waiting for another command to end${what:+: $what(in $(readlink "/proc/$pid/cwd"))}" >&2
+  fi'
+
 cmd_run() {
-  local name="${1:-}" copy=1 dir script fifo
+  local name="${1:-}" copy=1 queue=1 dir script fifo
   need_runner "$name"; shift
-  if [ "${1:-}" = -n ]; then copy=0; shift; fi
-  if [ "${1:-}" = -- ]; then shift; fi
+  while :; do
+    case "${1:-}" in
+      -n) copy=0; shift ;;
+      --now) queue=0; shift ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
   [ $# -gt 0 ] || usage
   find_clone
   dir=$PWD
   [ "$copy" = 0 ] || sync_clone "$name"
   [ $# -gt 1 ] || set -- bash -c "$1"
+
+  # flock keeps the lock to itself (-o). Otherwise, a server that the command leaves behind would keep it too.
+  if [ "$queue" = 1 ]; then set -- bash -c "$QUEUE"'; exec flock -o "$lock" "$@"' runner "$LOCK" "$@"; fi
 
   if [ -t 0 ] && [ -t 1 ]; then
     exec ssh -t "$name" "cd $(printf %q "$dir") && exec $(printf '%q ' "$@")"
@@ -166,8 +198,11 @@ INFO='
   if [ "$limit" != max ] && [ "$limit" -lt "$mem" ]; then mem=$limit; fi
   gpu=$(nvidia-smi --query-gpu=name --format=csv,noheader 2> /dev/null | head -n 1) || true
   [ -n "$gpu" ] || gpu=$(vulkaninfo --summary 2> /dev/null | sed -n "s/^[[:space:]]*deviceName[[:space:]]*= //p" | grep -v llvmpipe | head -n 1) || true
-  printf "%s\t%s\t%sG\t%s\t%s\t%s\n" "$(dpkg --print-architecture)" "$cpus" "$((mem / 1073741824))" "${gpu:--}" \
-    "$(cut -d " " -f 1 /proc/loadavg)" "$(df -h --output=avail /workspace/sessions | tail -n 1 | tr -d " ")"'
+  queue=-
+  if [ -e "$lock" ]; then if flock -n "$lock" true; then queue=free; else queue=busy; fi; fi
+  printf "%s\t%s\t%sG\t%s\t%s\t%s\t%s\n" "$(dpkg --print-architecture)" "$cpus" "$((mem / 1073741824))" "${gpu:--}" \
+    "$(cut -d " " -f 1 /proc/loadavg)" "$(df -h --output=avail /workspace/sessions | tail -n 1 | tr -d " ")" "$queue"'
+INFO="lock=$LOCK; $INFO"
 
 cmd_ls() {
   local name tmp
@@ -177,7 +212,7 @@ cmd_ls() {
   done < <(names)
   wait
   {
-    printf 'NAME\tARCH\tCPUS\tMEMORY\tGPU\tLOAD\tFREE DISK\n'
+    printf 'NAME\tARCH\tCPUS\tMEMORY\tGPU\tLOAD\tFREE DISK\tQUEUE\n'
     printf '(here)\t%s\n' "$(bash -c "$INFO")"
     while IFS= read -r name; do printf '%s\t%s\n' "$name" "$(cat "$tmp/$name")"; done < <(names)
   } | column -t -s $'\t'

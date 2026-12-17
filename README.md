@@ -486,8 +486,8 @@ Agents know about this command from their instructions. In a shell in the contai
 
 | Command | Effect |
 |---|---|
-| `runner ls` | List the runners with their CPUs, memory, GPU, load and free disk space |
-| `runner run <name> [-n] <command> ...` | Copy the clone to the runner and run a command there; `-n` skips the copy |
+| `runner ls` | List the runners with their CPUs, memory, GPU, load, free disk space and whether their queue is busy |
+| `runner run <name> [-n] [--now] <command> ...` | Copy the clone to the runner and run a command there when it is its turn; `-n` skips the copy, `--now` the queue |
 | `runner sync <name>` | Only copy the clone |
 | `runner get <name> <path> ...` | Copy files or folders back |
 | `runner forward <name> <port> [local]` | Reach a port of the runner on `localhost` in the primary's container |
@@ -496,7 +496,12 @@ Agents know about this command from their instructions. In a shell in the contai
 
 - **What is copied**: every file that git tracks or would add. Ignored files and `.git` are not, so builds on a runner are
   incremental, but build scripts that ask git for the version don't work there.
-- **Stopping**: a command on a runner ends when `runner run` is stopped.
+- **First copy**: a new clone's first copy starts from the newest copy of the same repository on the runner, so that only
+  the differences are sent.
+- **Queue**: one command runs on a runner at a time, and others wait for it. `--now` is for commands that need few CPUs. The
+  lock is `/workspace/shared/runner.lock` on the runner. Jobs that don't use `runner` can take it with `flock`, and if a
+  project has a lock of its own there, make `runner.lock` a link to that file.
+- **Stopping**: a command on a runner ends when `runner run` is stopped, also while it waits.
 - **Security**: whoever controls the primary's container can log in to the runners' containers, but not the other way around.
   A runner's host key is trusted at the first connection. If it changes later, e.g. because its `code_ssh` volume was
   deleted, remove `~/.ssh/known_hosts_runners` in the primary's container.

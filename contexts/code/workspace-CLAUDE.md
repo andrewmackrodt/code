@@ -52,10 +52,11 @@ another machine better than this one: a build or test of uncommitted work, anoth
 - You, the code and all git work stay here. A runner only gets a copy of your clone's files, in the same folder as here.
 - `runner run <name> <command> ...` copies what changed, then runs the command there. It prints the output and returns
   the exit code. For pipes or `&&`, give one quoted argument: `runner run big 'cargo build && cargo test'`.
-- `runner` has no queue and takes no lock, and other sessions use the same machines. Look at the load in `runner ls`
-  first. If the project names a lock file for the machine, run heavy jobs under it:
-  `runner run big flock <lock file> cargo test`. If the machine is busy and there is no lock, wait or work here.
-- The command stops when your connection does, for example when this container restarts or your tool call times out.
+- One command runs on a runner at a time: `runner run` waits for its turn and says what it waits for. `runner ls` shows
+  which runners are busy. Use `--now` to skip the queue, only for commands that need few CPUs. A heavy job that you start
+  without `runner` takes the same lock: `flock -o /workspace/shared/runner.lock <command>` on that machine.
+- The command stops when your connection does, for example when this container restarts or your tool call times out. The
+  wait counts towards that time limit.
   For a job that has to survive that, see "Long jobs" below.
 - Files that git ignores are not copied, in either direction: build folders stay on the runner, so later builds are
   incremental, and dependencies have to be installed there too. `.git` isn't there either, so a command that needs
@@ -77,13 +78,14 @@ Choosing:
 - A timing only compares with others from the same machine. Name the GPU with every picture or GPU timing.
 
 Copying, above all over a slow connection:
-- Send only differences, and never send the same thing twice. `runner` already does that for the second copy of a clone.
-- The first copy of a new session sends everything. If the machine has an older, finished copy of the same repository,
-  start from that instead. Before the first `runner run` or `sync`, with <host> being what `hostname` prints here:
+- Send only differences, and never send the same thing twice. `runner` already does that, also for a new session if the
+  machine has another copy of the repository.
+- A new session starts without build folders and dependencies. To take them from an older, finished copy on the machine,
+  before the first `runner run` or `sync`, with <host> being what `hostname` prints here:
   `ssh <name> 'cd /workspace/sessions && mkdir -p <new-id> .runner/<host>/<new-id> && cp -al <old-id>/<repo> <new-id>/ &&
   cp .runner/<host>/{<old-id>,<new-id>}/<repo>.files'`
-  This takes no space and brings its build folders and dependencies along. The second `cp` is needed: without that list,
-  files that are gone from the repository stay behind. The copies share their build files, so stop using the old one.
+  This takes no space. The second `cp` is needed: without that list, files that are gone from the repository stay behind.
+  The copies share their build files, so stop using the old one.
 - For other folders (caches, test data, assets), use rsync from here. Look at what it would do first, then run it
   without `-n`: `rsync -ain --delete <folder>/ <name>:<folder>/`. The slashes at the end matter, and `--delete` removes
   everything that isn't here, so never point it at a folder that others use too. Over the internet, add `-z` (not for
@@ -95,11 +97,12 @@ Copying, above all over a slow connection:
 - Never copy keys, tokens or logins to another machine.
 
 Long jobs: start them detached, so that they survive this container:
-`ssh <name> 'mkdir -p <dir> && cd <dir> && { setsid nohup timeout <seconds> bash -c "echo \$PPID > pid; <command> > log 2>&1;
+`ssh <name> 'mkdir -p <dir> && cd <dir> && { setsid nohup timeout <seconds> bash -c "echo \$PPID > pid;
+flock -o /workspace/shared/runner.lock <command> > log 2>&1;
 echo \$? > rc" < /dev/null > /dev/null 2>&1 & }'`
-The job is over when the file `rc` (its exit code) exists, or when the process in `pid` is gone, e.g. after its time
-limit. To stop it: `kill -- -$(cat pid)` there, and never by a name pattern. Note the machine and the folder where
-whoever continues the work will find them.
+The time limit includes the wait for the lock. The job is over when the file `rc` (its exit code) exists, or when the
+process in `pid` is gone, e.g. after its time limit. To stop it: `kill -- -$(cat pid)` there, and never by a name pattern.
+Note the machine and the folder where whoever continues the work will find them.
 
 Afterwards, delete what nobody needs again: copies, build folders, logs, containers and images. Check `df -h`.
 
