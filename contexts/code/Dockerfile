@@ -505,6 +505,9 @@ ENV PATH=/home/dev/.local/bin:/home/dev/.cargo/bin:$PATH:$JAVA_HOME/bin:$ANDROID
 # Runtime files
 #==============================================================================
 
+# Docker gives a folder that COPY creates the file's mode, and without x nobody but root can open it.
+RUN mkdir -p /.cargo /etc/claude-workspace
+
 COPY --chmod=755 docker-wrapper.sh /usr/local/bin/docker
 COPY --chmod=644 containers.conf /etc/containers/containers.conf
 COPY --chmod=644 workspace-CLAUDE.md /etc/claude-workspace/CLAUDE.md
