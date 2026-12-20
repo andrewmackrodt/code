@@ -750,19 +750,20 @@ fi
 ask_yn "Newer Mesa (OpenGL/Vulkan) from the kisak-mesa PPA?" "$(env_get KISAK_PPA)"; kisak=$answer
 
 echo "== Services"
-claude_default=1; opencode_default=; orca_default=; ssh_default=1
+claude_default=1; codex_default=; opencode_default=; orca_default=; ssh_default=1
 if [ "$first_run" = 0 ]; then
-  claude_default=$(env_get ENABLE_CLAUDE); opencode_default=$(env_get ENABLE_OPENCODE)
+  claude_default=$(env_get ENABLE_CLAUDE); codex_default=$(env_get ENABLE_CODEX); opencode_default=$(env_get ENABLE_OPENCODE)
   orca_default=$(env_get ENABLE_ORCA); ssh_default=$(env_get ENABLE_SSH)
 fi
 while :; do
   ask_yn "Start Claude Code Remote Control?" "$claude_default"; claude=$answer
+  ask_yn "Start Codex Remote Control, for the ChatGPT apps?" "$codex_default"; codex=$answer
   ask_yn "Start the OpenCode server?" "$opencode_default"; opencode=$answer
   ask_yn "Start Orca, to use all agents from a browser?" "$orca_default"; orca=$answer
   ask_yn "Start the SSH server?" "$ssh_default"; ssh=$answer
-  [ -z "$claude$opencode$orca$ssh" ] || break
-  [ "$assume_yes" = 0 ] || die "ENABLE_CLAUDE, ENABLE_OPENCODE, ENABLE_ORCA and ENABLE_SSH are all off in $ENV_FILE: the container would not start"
-  echo "  at least one of the four is needed"
+  [ -z "$claude$codex$opencode$orca$ssh" ] || break
+  [ "$assume_yes" = 0 ] || die "ENABLE_CLAUDE, ENABLE_CODEX, ENABLE_OPENCODE, ENABLE_ORCA and ENABLE_SSH are all off in $ENV_FILE: the container would not start"
+  echo "  at least one of the five is needed"
 done
 docker=$(env_get ENABLE_DOCKER)
 if [ "$runtime" = sysbox-runc ]; then
@@ -780,7 +781,7 @@ if [ -n "$ssh" ]; then
 fi
 
 old_runners=$(env_get RUNNERS); runners=$old_runners
-if [ -n "$claude$opencode$orca$old_runners" ]; then   # not on a machine that only is a runner
+if [ -n "$claude$codex$opencode$orca$old_runners" ]; then   # not on a machine that only is a runner
   ask_limit 'Other machines for agents to build and test on, as "name=host:port; ..."' "$old_runners" is_runners; runners=$answer
 fi
 
@@ -822,6 +823,7 @@ save RC_NAME "$rc_name"
 save GIT_USER_NAME "$git_name"
 save GIT_USER_EMAIL "$git_email"
 save ENABLE_CLAUDE "$claude"
+save ENABLE_CODEX "$codex"
 save ENABLE_OPENCODE "$opencode"
 save ENABLE_ORCA "$orca"
 save ENABLE_SSH "$ssh"

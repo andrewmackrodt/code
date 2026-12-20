@@ -39,8 +39,9 @@ services:
     mem_limit: ${MEMORY_LIMIT:-0}
     environment:
       - TZ=${TZ:-UTC}
-      # what to start: 1 or empty; with all four empty the container exits with an error
+      # what to start: 1 or empty; with all five empty the container exits with an error
       - ENABLE_CLAUDE=${ENABLE_CLAUDE:-}
+      - ENABLE_CODEX=${ENABLE_CODEX:-}
       - ENABLE_OPENCODE=${ENABLE_OPENCODE:-}
       - ENABLE_ORCA=${ENABLE_ORCA:-}
       - ENABLE_SSH=${ENABLE_SSH:-}

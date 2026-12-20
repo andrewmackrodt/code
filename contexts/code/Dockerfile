@@ -451,8 +451,8 @@ RUN case "$ORCA" in 1|true|yes|on) ;; *) exit 0 ;; esac \
     && orca-ide --version
 
 #==============================================================================
-# Coding agents. entrypoint.sh starts the services that ENABLE_CLAUDE and ENABLE_OPENCODE select; Codex and
-# Antigravity are started by hand.
+# Coding agents. entrypoint.sh starts the services that ENABLE_CLAUDE, ENABLE_CODEX and ENABLE_OPENCODE select;
+# Antigravity is started by hand.
 #==============================================================================
 
 # An npm dist-tag or an exact version, e.g. 2.1.348, 2.5.1 and 0.178.0.

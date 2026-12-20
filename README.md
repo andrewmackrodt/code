@@ -3,8 +3,9 @@
 A development container for coding agents. It runs [Claude Code](https://code.claude.com/docs) as a Remote
 Control host, an [OpenCode](https://opencode.ai) server, or both, so you can start and follow sessions from
 another device while the work happens in a sandbox on your own machine. It can also run as a plain SSH host, with
-neither of them started. The [Codex](https://developers.openai.com/codex/cli) and
-[Antigravity](https://antigravity.google/docs/cli) CLIs are installed too, to use in a terminal.
+neither of them started. The [Codex](https://developers.openai.com/codex/cli) CLI is installed too, and can be reached
+from the ChatGPT apps through its Remote Control. The [Antigravity](https://antigravity.google/docs/cli) CLI is there to
+use in a terminal.
 [Orca](https://github.com/stablyai/orca) can be added to use all four from a browser.
 
 - **Runs on any Linux host**, with an NVIDIA GPU, an AMD GPU or none. GPU runtimes are only installed on request.
@@ -93,8 +94,18 @@ suggests Podman if both are. See [Podman or Docker](#podman-or-docker) for the d
    podman exec -it -u dev -w /workspace code claude
    ```
 
-The Claude Code service retries every 30 seconds until both are done. The machine then appears in Claude Code under
-the name you chose.
+   The Claude Code service retries every 30 seconds until both are done. The machine then appears in Claude Code under
+   the name you chose.
+
+6. For Codex Remote Control (`ENABLE_CODEX=1`), pair each ChatGPT app that should reach the container, after logging in to
+   Codex in step 4. Make a pairing code, then enter it in the ChatGPT desktop or mobile app. Each code is short-lived:
+   make a new one for each app.
+
+   ```bash
+   podman exec -u dev code codex remote-control pair
+   ```
+
+   See [Codex Remote Control](#codex-remote-control).
 
 With Docker, the container starts when Docker does. With Podman, accept that step in `./setup.sh doctor` to start the container at
 boot, or run:
@@ -293,13 +304,14 @@ sudo udevadm control --reload && sudo udevadm trigger
 | Service | Setting | Address |
 |---|---|---|
 | Claude Code Remote Control | `ENABLE_CLAUDE=1` | No port; connects out to claude.ai |
+| Codex Remote Control | `ENABLE_CODEX=1` | No port; connects out to ChatGPT. Pair each app [once](#codex-remote-control) |
 | OpenCode server | `ENABLE_OPENCODE=1` | `http://127.0.0.1:4096` (`OPENCODE_BIND`) |
 | Orca | `ENABLE_ORCA=1`, then rebuild | `http://127.0.0.1:6768` (`ORCA_BIND`) |
 | SSH | `ENABLE_SSH=1` | Port 2222 on every host interface (`SSH_PORT`) |
 | Podman API socket | `ENABLE_PODMAN=1` | `/run/user/<uid>/podman/podman.sock`, inside the container |
 | Docker daemon | `ENABLE_DOCKER=1` | Inside the container; only with the Sysbox runtime |
 
-At least one of the first four is required; SSH alone is fine. Turn them on and off with `./setup.sh`: it also publishes their
+At least one of the first five is required; SSH alone is fine. Turn them on and off with `./setup.sh`: it also publishes their
 ports, and only those of the services that are on. After changing a setting by hand in `.env`, run `./setup.sh --yes`.
 
 With `PUBLISH_PORTS=0` in `.env`, it publishes none at all. That is for a reverse proxy that reaches the container at its own
@@ -326,11 +338,31 @@ makes a new password at every start and prints it in the log (`podman logs code`
 ssh -p 2222 dev@localhost
 ```
 
-**Codex and Antigravity** have no service. Start `codex` or `agy` in a shell in the container, over SSH or with:
+**Codex** has a service of its own, below. **Antigravity** has none: start `agy` in a shell in the container, over SSH
+or with:
 
 ```bash
-podman exec -it -u dev -w /workspace code codex
+podman exec -it -u dev -w /workspace code agy
 ```
+
+### Codex Remote Control
+
+With `ENABLE_CODEX=1`, the container starts `codex remote-control` at boot. It runs Codex's own background server, which
+connects out to ChatGPT, so the ChatGPT desktop and mobile apps can start and continue Codex chats in this container. It
+uses Codex's login from [Quick start](#quick-start). OpenAI still marks the command as experimental.
+
+Each ChatGPT app has to be paired with the container once. Make a pairing code, then enter it in the app you want to
+connect. The code is short-lived, so make a new one for each app:
+
+```bash
+podman exec -u dev code codex remote-control pair
+```
+
+`pair` needs the service to be running: if it can't reach Codex's server, check `supervisorctl status codex` and the
+container log. Codex must be logged in first (step 4 of [Quick start](#quick-start)).
+
+`supervisorctl restart codex` restarts it, and `supervisorctl stop codex` stops Codex's server too. Its own log is
+`~/.codex/app-server-daemon/daemon.stderr.log`, in the container.
 
 ### Orca
 
@@ -640,7 +672,7 @@ The image builds on amd64 and arm64, with two differences on arm64:
 
 | Symptom | Cause |
 |---|---|
-| The container restarts with `nothing to start` | `ENABLE_CLAUDE`, `ENABLE_OPENCODE`, `ENABLE_ORCA` and `ENABLE_SSH` are all off |
+| The container restarts with `nothing to start` | `ENABLE_CLAUDE`, `ENABLE_CODEX`, `ENABLE_OPENCODE`, `ENABLE_ORCA` and `ENABLE_SSH` are all off |
 | The container doesn't start and names a missing device | `docker-compose.override.yml` doesn't fit this host: run `./setup.sh --gpu none`, or fix the device |
 | `invalid userns mode: keep-id` | Docker needs the file that `setup.sh` writes: run `./setup.sh --engine docker` |
 | `vulkaninfo` only lists `llvmpipe` | No GPU is passed in, or its [device permissions](#device-permissions) are too strict |

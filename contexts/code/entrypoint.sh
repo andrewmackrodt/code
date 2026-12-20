@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# Container entrypoint: the Claude Code Remote Control host, the OpenCode server, Orca and/or an SSH server.
+# Container entrypoint: the Claude Code and Codex Remote Control hosts, the OpenCode server, Orca and/or an SSH server.
 # Self-contained: needs nothing from the home volume besides login state.
 #
 # Started as root (under tini, from the Dockerfile ENTRYPOINT) it does the root-only setup and becomes
 # supervisord, which runs the services (supervisord.conf) and starts them again when they exit. The
-# claude, opencode and orca services are this same script, as the dev user, with an argument:
+# claude, codex, opencode and orca services are this same script, as the dev user, with an argument:
 #   entrypoint.sh claude                 Remote Control host (revives the kept sessions first, once per boot)
+#   entrypoint.sh codex                  Codex's Remote Control daemon, for the ChatGPT apps
 #   entrypoint.sh opencode               OpenCode server
 #   entrypoint.sh orca                   Orca server, for browsers
 #   entrypoint.sh autoresume [--dry-run] only the resume step (by hand: bash -l entrypoint.sh autoresume)
 #
-# Env: ENABLE_CLAUDE=1 ENABLE_OPENCODE=1 ENABLE_ORCA=1 ENABLE_SSH=1  what to start, in any combination (SSH: key
-#                       login only, as dev). None of them: exit with an error, as nothing could reach the container.
+# Env: ENABLE_CLAUDE=1 ENABLE_CODEX=1 ENABLE_OPENCODE=1 ENABLE_ORCA=1 ENABLE_SSH=1  what to start, in any
+#                       combination (SSH: key login only, as dev). None of them: exit with an error, as nothing could
+#                       reach the container.
 #      ENABLE_PODMAN=1  start Podman's Docker-compatible API socket (the podman command needs no service)
 #      ENABLE_DOCKER=1  start an inner dockerd (Sysbox runtime or a privileged container only)
 #      RC_SSH_AUTHORIZED_KEYS  public keys allowed to log in as dev, separated by ";" or newlines (added to
@@ -35,9 +37,10 @@ enabled() { case "${1:-}" in 1|true|yes|on) return 0;; *) return 1;; esac; }
 if [ "$(id -u)" = 0 ]; then
   # Root here is NOT host root under rootless Podman or Sysbox, which run this container in a user namespace. It is
   # under Docker's own runtime, with only Docker's default capabilities. The agents always run as dev.
-  if ! enabled "${ENABLE_CLAUDE:-}" && ! enabled "${ENABLE_OPENCODE:-}" && ! enabled "${ENABLE_ORCA:-}" \
-     && ! enabled "${ENABLE_SSH:-}"; then
-    echo "ERROR: nothing to start: set at least one of ENABLE_CLAUDE=1, ENABLE_OPENCODE=1, ENABLE_ORCA=1 and ENABLE_SSH=1" >&2
+  if ! enabled "${ENABLE_CLAUDE:-}" && ! enabled "${ENABLE_CODEX:-}" && ! enabled "${ENABLE_OPENCODE:-}" \
+     && ! enabled "${ENABLE_ORCA:-}" && ! enabled "${ENABLE_SSH:-}"; then
+    echo "ERROR: nothing to start: set at least one of ENABLE_CLAUDE=1, ENABLE_CODEX=1, ENABLE_OPENCODE=1, ENABLE_ORCA=1" \
+         "and ENABLE_SSH=1" >&2
     sleep 5   # a restart policy would otherwise spin
     exit 1
   fi
@@ -131,7 +134,7 @@ if [ "$(id -u)" = 0 ]; then
 
   sv() { if enabled "${1:-}"; then echo true; else echo false; fi; }
   export RC_USER RC_HOME RC_RUNTIME="/run/user/$RC_UID"
-  export SV_CLAUDE=$(sv "${ENABLE_CLAUDE:-}") SV_OPENCODE=$(sv "${ENABLE_OPENCODE:-}") SV_ORCA=$(sv "${ENABLE_ORCA:-}") SV_SSH=$(sv "${ENABLE_SSH:-}")
+  export SV_CLAUDE=$(sv "${ENABLE_CLAUDE:-}") SV_CODEX=$(sv "${ENABLE_CODEX:-}") SV_OPENCODE=$(sv "${ENABLE_OPENCODE:-}") SV_ORCA=$(sv "${ENABLE_ORCA:-}") SV_SSH=$(sv "${ENABLE_SSH:-}")
   # With automatic pairing, orca-autopair.js takes Orca's port and one for phones. Orca gets one that only this container
   # can reach.
   export SV_ORCA_AUTOPAIR=false ORCA_INTERNAL_PORT=
@@ -140,7 +143,7 @@ if [ "$(id -u)" = 0 ]; then
     else echo "ORCA_AUTO_PAIR_URL: ignoring '$ORCA_AUTO_PAIR_URL': it has to be like https://orca.example.com" >&2; fi
   fi
   export SV_PODMAN=$(sv "${ENABLE_PODMAN:-}") SV_DOCKER=$(sv "${ENABLE_DOCKER:-}")
-  echo "services: claude=$SV_CLAUDE opencode=$SV_OPENCODE orca=$SV_ORCA ssh=$SV_SSH podman-api=$SV_PODMAN docker=$SV_DOCKER"
+  echo "services: claude=$SV_CLAUDE codex=$SV_CODEX opencode=$SV_OPENCODE orca=$SV_ORCA ssh=$SV_SSH podman-api=$SV_PODMAN docker=$SV_DOCKER"
   exec supervisord -c /etc/supervisor/supervisord.conf
 fi
 
@@ -296,6 +299,28 @@ claude_host() {
   exit "$rc"
 }
 
+# Codex's Remote Control, which lets the ChatGPT desktop and mobile apps start and continue Codex chats here.
+# `codex remote-control start` launches Codex's own app-server daemon, detached, and returns: it is idempotent, and
+# `pair` reaches the daemon through its socket in ~/.codex (a --no-daemon server listens elsewhere, out of pair's reach).
+# So this service starts it, stays as long as the daemon runs, and stops it when supervisord stops the service.
+codex_host() {
+  local engine=podman; [ ! -e /.dockerenv ] || engine=docker
+  cd /workspace || exit 1
+  echo "starting codex remote-control; to pair a ChatGPT app: $engine exec -u $USER <container> codex remote-control pair"
+  trap 'codex remote-control stop; exit 0' TERM INT
+  if ! codex remote-control start; then
+    echo "codex remote-control start failed; is Codex logged in (codex login --device-auth)? retrying in 30s"
+    sleep 30 & wait $!; exit 1
+  fi
+  # The daemon's command line, from Codex's source: <codex binary> app-server --remote-control --listen unix:// ...
+  while pgrep -u "$USER" -f 'app-server --remote-control' > /dev/null; do
+    sleep 30 & wait $!
+  done
+  echo "the codex remote-control daemon is not running (see ~/.codex/app-server-daemon/daemon.stderr.log); starting it again in 30s"
+  sleep 30 & wait $!
+  exit 1
+}
+
 opencode_server() {
   cd "${OPENCODE_DIR:-/workspace}" || exit 1
   [ -n "${OPENCODE_SERVER_PASSWORD:-}" ] || echo "OPENCODE_SERVER_PASSWORD is empty: OpenCode generates a password and prints it below"
@@ -332,8 +357,9 @@ orca_server() {
 export TERM="${TERM:-xterm-256color}"
 case "${1:-}" in
   claude)   claude_host;;
+  codex)    codex_host;;
   opencode) opencode_server;;
   orca)     orca_server;;
   gitsetup) git_setup;;
-  *) echo "usage: entrypoint.sh claude|opencode|orca|autoresume [--dry-run] (as root, with no argument: start everything)" >&2; exit 2;;
+  *) echo "usage: entrypoint.sh claude|codex|opencode|orca|autoresume [--dry-run] (as root, with no argument: start everything)" >&2; exit 2;;
 esac
