@@ -335,8 +335,10 @@ opencode_server() {
 }
 
 orca_server() {
-  local profile="$HOME/.config/orca"
-  if ! command -v orca-ide > /dev/null; then
+  # By its full path: this runs in a login shell, and ~/.config/orca/cli/bin, which Orca fills with launchers of its
+  # own, may be ahead of it in PATH. Those can't start a server ("isn't running from an installed Orca app").
+  local profile="$HOME/.config/orca" orca=/usr/local/bin/orca-ide
+  if [ ! -x "$orca" ]; then
     echo "Orca is not in this image: build it again with ENABLE_ORCA=1 in .env"
     sleep 300 & wait $!; exit 1
   fi
@@ -357,7 +359,7 @@ orca_server() {
   # Without --no-pairing, every start would print a link in the log that gives access to Orca.
   local engine=podman; [ ! -e /.dockerenv ] || engine=docker
   echo "starting orca on port $port; for a link to open it: $engine exec -u $USER <container> orca-ide pair --address localhost"
-  cd /workspace && exec orca-ide serve --bind "$bind" --port "$port" --no-pairing
+  cd /workspace && exec "$orca" serve --bind "$bind" --port "$port" --no-pairing
 }
 
 export TERM="${TERM:-xterm-256color}"
