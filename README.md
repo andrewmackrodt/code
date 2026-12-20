@@ -303,7 +303,7 @@ sudo udevadm control --reload && sudo udevadm trigger
 
 | Service | Setting | Address |
 |---|---|---|
-| Claude Code Remote Control | `ENABLE_CLAUDE=1` | No port; connects out to claude.ai |
+| Claude Code Remote Control | `ENABLE_CLAUDE=1` | No port; connects out to claude.ai. [More](#claude-code-remote-control) |
 | Codex Remote Control | `ENABLE_CODEX=1` | No port; connects out to ChatGPT. Pair each app [once](#codex-remote-control) |
 | OpenCode server | `ENABLE_OPENCODE=1` | `http://127.0.0.1:4096` (`OPENCODE_BIND`) |
 | Orca | `ENABLE_ORCA=1`, then rebuild | `http://127.0.0.1:6768` (`ORCA_BIND`) |
@@ -344,6 +344,32 @@ or with:
 ```bash
 podman exec -it -u dev -w /workspace code agy
 ```
+
+### Claude Code Remote Control
+
+With `ENABLE_CLAUDE=1`, the container runs `claude remote-control` under the name in `RC_NAME`. Sessions that you start
+from claude.ai or the Claude app run in `/workspace`, up to eight at a time.
+
+**The empty session.** Every time the host starts, at each container start and each restart of the service, Claude Code
+makes one empty session in `/workspace`, so that there is somewhere to type straight away. Archive it if you don't use it.
+
+**After a restart**, two things bring sessions back:
+
+- The host brings back the sessions it was serving, if it stopped less than about four hours ago.
+- The keep-list, `~/.claude/rc-autoresume.list` in the container: each session in it is resumed once per boot, however
+  long the container was down. Write one id per line; `#` starts a comment. A local session id, or its first 8
+  characters, keeps working after you switch Claude accounts; a claude.ai id (`session_...`) works too. Nothing adds
+  sessions to it for you. Each boot's result is in `~/.claude/rc-autoresume.log`.
+
+**`RC_SKIP_STARTUP_SESSION=1`** in `.env` stops the empty session, from the next time the container is created. It
+comes with a cost:
+
+- Claude Code then archives the host's sessions whenever the host stops: when the container stops or restarts, and on
+  `supervisorctl restart claude`. The host doesn't bring them back, even after a short restart.
+- Only the sessions in the keep-list come back. Claude Code's documentation doesn't say whether an archived session
+  can be resumed that way, so try it with one session before you rely on it.
+
+Leave it off unless the keep-list holds every session that you want to keep.
 
 ### Codex Remote Control
 

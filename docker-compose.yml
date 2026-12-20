@@ -61,6 +61,7 @@ services:
       - RC_DIR=/workspace
       - RC_NAME=${RC_NAME:-docker}
       - RC_PERMISSION_MODE=auto
+      - RC_SKIP_STARTUP_SESSION=${RC_SKIP_STARTUP_SESSION:-}
       - RC_SPAWN=same-dir
       - RC_SSH_AUTHORIZED_KEYS=${SSH_AUTHORIZED_KEYS:-}
       - RUNNERS=${RUNNERS:-}

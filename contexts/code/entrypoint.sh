@@ -23,6 +23,8 @@
 #      OPENCODE_DIR OPENCODE_PORT OPENCODE_CORS  (defaults /workspace, 4096, none)
 #      OPENCODE_SERVER_PASSWORD  password for the user "opencode" (default: random at every start, logged)
 #      RC_DIR RC_NAME RC_SPAWN RC_CAPACITY RC_PERMISSION_MODE  (Claude host)
+#      RC_SKIP_STARTUP_SESSION=1  no empty session at each start of the Claude host; it then archives its sessions
+#                       when it stops, so a restart doesn't bring them back (only the keep-list below does)
 #      RC_AUTORESUME=0  skip the resume step
 #      RC_AUTORESUME_SESSIONS  ids to resume (else ~/.claude/rc-autoresume.list)
 #      RC_CLAUDE_MD_OVERWRITE=1  replace the agents' instructions (~/.claude/CLAUDE.md, ~/.codex/AGENTS.md,
@@ -284,12 +286,16 @@ claude_host() {
   if [ "${RC_AUTORESUME:-1}" = 1 ] && [ ! -e "$XDG_RUNTIME_DIR/rc-autoresumed" ]; then
     : > "$XDG_RUNTIME_DIR/rc-autoresumed"; rc_autoresume
   fi
-  echo "starting claude remote-control (name=${RC_NAME:-claude-dev}, spawn=${RC_SPAWN:-same-dir}); TUI output: $RC_LOG"
+  # Without it, every start makes one empty session in the directory. With it, Claude Code archives the server's sessions
+  # when it stops, so the next start has none to bring back.
+  local startup=""
+  ! enabled "${RC_SKIP_STARTUP_SESSION:-}" || startup=" --no-create-session-in-dir"
+  echo "starting claude remote-control (name=${RC_NAME:-claude-dev}, spawn=${RC_SPAWN:-same-dir}${startup:+, no startup session}); TUI output: $RC_LOG"
   # There is no consent flag, so answer the "Enable Remote Control? (y/n)" prompt via stdin.
   # The log is truncated on each (re)start so it cannot grow without bound.
   script -q -e -f -c "printf 'y\\n' | claude remote-control --name '${RC_NAME:-claude-dev}' \
       --spawn '${RC_SPAWN:-same-dir}' --capacity '${RC_CAPACITY:-8}' \
-      --permission-mode '${RC_PERMISSION_MODE:-acceptEdits}'" "$RC_LOG" </dev/null >/dev/null 2>&1 & sp=$!
+      --permission-mode '${RC_PERMISSION_MODE:-acceptEdits}'$startup" "$RC_LOG" </dev/null >/dev/null 2>&1 & sp=$!
   trap 'kill -TERM "$sp" 2>/dev/null; wait "$sp"; exit 0' TERM INT
   wait "$sp"; rc=$?
   echo "claude remote-control exited (rc=$rc); last lines:"
