@@ -397,6 +397,14 @@ comes with a cost:
 
 Leave it off unless the keep-list holds every session that you want to keep.
 
+
+**Replacing a long-lived session.** `rotate-session <old short id> "<first prompt>"` starts a fresh background session in
+the old one's folder with its saved options (name, Remote Control, model, effort, permission mode), so it keeps its name
+and shows on claude.ai the same way (with `remoteControlAtStartup` on in `~/.claude/settings.json`). It also swaps the
+old id for the new one in `~/.claude/rc-autoresume.list`, so the next boot wakes the successor. It does not stop the old
+session: the first prompt asks the successor to run `claude stop <old id>` once it has taken over. `--dry-run` prints
+what it would do. Test: `contexts/code/test-rotate-session.sh`.
+
 ### Codex Remote Control
 
 With `ENABLE_CODEX=1`, the container starts `codex remote-control` at boot. It runs Codex's own background server, which
