@@ -514,6 +514,7 @@ COPY --chmod=644 workspace-CLAUDE.md /etc/claude-workspace/CLAUDE.md
 COPY --chmod=644 supervisord.conf /etc/supervisor/supervisord.conf
 COPY --chmod=755 session.sh /usr/local/bin/session
 COPY --chmod=755 runner.sh /usr/local/bin/runner
+COPY --chmod=755 housekeeping.sh /usr/local/bin/housekeeping
 COPY --chmod=644 orca-autopair.js /usr/local/lib/orca-autopair.js
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=644 cargo-config.toml /.cargo/config.toml
