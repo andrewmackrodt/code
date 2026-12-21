@@ -36,6 +36,8 @@ services:
     shm_size: 1g
     # 0 = no limit
     cpus: ${CPU_LIMIT:-0}
+    # empty = any CPU
+    cpuset: ${CPUSET:-}
     mem_limit: ${MEMORY_LIMIT:-0}
     environment:
       - TZ=${TZ:-UTC}

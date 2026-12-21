@@ -182,6 +182,7 @@ Podman and Docker each have their own images and volumes, so logins and sessions
 | Setting | Example | Without it |
 |---|---|---|
 | `CPU_LIMIT` | `8` or `1.5` | The container can use every CPU |
+| `CPUSET` | `0-7` or `0,2,4,6,8,10,12-19` | The container runs on any CPU |
 | `MEMORY_LIMIT` | `32g` | The container can use all memory |
 | `TMP_SIZE` | `16g` | `/tmp` is on disk |
 
@@ -189,15 +190,24 @@ Podman and Docker each have their own images and volumes, so logins and sessions
 maximum: memory is only used for the files that are there. They count towards `MEMORY_LIMIT` and are gone when the
 container stops. On the first run, `setup.sh` suggests a quarter of the memory when there is about 32 GB or more.
 
-**Limits** with Podman need systemd to let your user set them, which is the default on recent distributions. If
-`./setup.sh doctor` says that it doesn't, create `/etc/systemd/system/user@.service.d/delegate.conf`:
+**`CPUSET`** pins the container to these host CPUs, numbered as in `lscpu -e`. `CPU_LIMIT` alone only caps the time
+used, so the work spreads thinly over every CPU, which can keep their clocks low. On a CPU with P- and E-cores, one
+thread per P-core plus all E-cores can be faster and cooler than a limit: on an i9-12900H, `0,2,4,6,8,10,12-19` beat
+`0-11` by about 3 % at 5 °C less. Some distributions' `podman-compose` ignores it; the one from `pip` doesn't. To
+change it on a running container, without a restart: `podman update --cpuset-cpus 0-7 code` (`docker update` with
+Docker).
+
+**Limits** with Podman need systemd to let your user set them, which is the default on recent distributions, except
+for `cpuset` on some: a container with `CPUSET` then fails to start with `the requested cgroup controller cpuset is not
+available`. If that happens, or `./setup.sh doctor` says that your user can't set a limit, create
+`/etc/systemd/system/user@.service.d/delegate.conf`:
 
 ```
 [Service]
 Delegate=cpu cpuset io memory pids
 ```
 
-Then restart the host.
+Then run `sudo systemctl daemon-reload` and log in again, or restart the host.
 
 ### Host problems
 
