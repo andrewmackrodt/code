@@ -355,6 +355,22 @@ or with:
 podman exec -it -u dev -w /workspace code agy
 ```
 
+### Housekeeping
+
+A job inside the container, run by supervisord and independent of any agent session or account, cleans up once a day. The
+first run is 10 minutes after the container starts, then every 24 hours, at low priority (`nice -n 10`). It:
+
+1. gzips `~/.claude/projects/**/*.jsonl` files that haven't changed for 24 hours;
+2. deletes leaked temp entries at the top level of `/tmp` that are older than 3 hours (Vitest's 21-character folders,
+   `org.chromium.Chromium.*`, `tex-out-*`, `perfwin-*`, `blender_*`, `w10dist`, `blender.crash.txt` and loose `*.py`, `*.mts`,
+   `*.ts`, `*.log` and `*.md` files); everything else stays;
+3. runs `docker builder prune -f` and `docker image prune -a -f --filter until=168h` (Podman or Docker, whichever `docker` is);
+4. appends one line to `~/housekeeping.log` with the MB freed by each step and the free space of the home and `/workspace`.
+   The log is cut to its last 2000 lines when it passes 1 MB.
+
+It never touches git clones, sessions or anything else. Set `HOUSEKEEPING=off` in `.env` to turn it off, then recreate the
+container. Run it by hand with `podman exec code housekeeping`, or `housekeeping --dry-run` to only print what it would do.
+
 ### Claude Code Remote Control
 
 With `ENABLE_CLAUDE=1`, the container runs `claude remote-control` under the name in `RC_NAME`. Sessions that you start
@@ -747,6 +763,7 @@ contexts/code/
   supervisord.conf            service definitions
   session.sh                  the `session` command
   runner.sh                   the `runner` command
+  housekeeping.sh             the daily clean-up job
   orca-autopair.js            lets browsers into Orca without a link, behind a login of your own; the port for phones
   docker-wrapper.sh           `docker`: the Docker daemon if it runs, else Podman
   workspace-CLAUDE.md         instructions for agents in the container

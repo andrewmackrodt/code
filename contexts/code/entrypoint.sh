@@ -15,6 +15,7 @@
 #                       combination (SSH: key login only, as dev). None of them: exit with an error, as nothing could
 #                       reach the container.
 #      ENABLE_PODMAN=1  start Podman's Docker-compatible API socket (the podman command needs no service)
+#      HOUSEKEEPING=off  don't run the daily clean-up (housekeeping.sh); default on
 #      ENABLE_DOCKER=1  start an inner dockerd (Sysbox runtime or a privileged container only)
 #      RC_SSH_AUTHORIZED_KEYS  public keys allowed to log in as dev, separated by ";" or newlines (added to
 #                       ~/.ssh/authorized_keys, which also works; neither = nobody can log in)
@@ -145,7 +146,10 @@ if [ "$(id -u)" = 0 ]; then
     else echo "ORCA_AUTO_PAIR_URL: ignoring '$ORCA_AUTO_PAIR_URL': it has to be like https://orca.example.com" >&2; fi
   fi
   export SV_PODMAN=$(sv "${ENABLE_PODMAN:-}") SV_DOCKER=$(sv "${ENABLE_DOCKER:-}")
-  echo "services: claude=$SV_CLAUDE codex=$SV_CODEX opencode=$SV_OPENCODE orca=$SV_ORCA ssh=$SV_SSH podman-api=$SV_PODMAN docker=$SV_DOCKER"
+  # on unless HOUSEKEEPING says off
+  case "${HOUSEKEEPING:-on}" in 0|off|false|no) SV_HOUSEKEEPING=false;; *) SV_HOUSEKEEPING=true;; esac
+  export SV_HOUSEKEEPING
+  echo "services: claude=$SV_CLAUDE codex=$SV_CODEX opencode=$SV_OPENCODE orca=$SV_ORCA ssh=$SV_SSH podman-api=$SV_PODMAN docker=$SV_DOCKER housekeeping=$SV_HOUSEKEEPING"
   exec supervisord -c /etc/supervisor/supervisord.conf
 fi
 
