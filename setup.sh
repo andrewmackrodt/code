@@ -274,6 +274,11 @@ is_cpus() {
   printf '%s\n' "$1" | grep -qxE '[0-9]+(\.[0-9]+)?' && printf '%s\n' "$1" | grep -q '[1-9]'
 }
 
+is_cpuset() {
+  why="give CPU numbers and ranges as in lscpu -e, e.g. 0-7 or 0,2,4,8-11"
+  printf '%s\n' "$1" | grep -qxE '[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*'
+}
+
 is_size() {
   why="give a whole number with the unit m or g, e.g. 16g"
   printf '%s\n' "$1" | grep -qxE '[1-9][0-9]*[mg]'
@@ -519,6 +524,7 @@ check_limits() {
   [ -r "$controllers" ] || return 0
   missing=
   [ -z "$(env_get CPU_LIMIT)" ] || grep -qw cpu "$controllers" || missing="CPU"
+  [ -z "$(env_get CPUSET)" ] || grep -qw cpuset "$controllers" || missing="${missing:+$missing, }CPU set"
   [ -z "$(env_get MEMORY_LIMIT)" ] || grep -qw memory "$controllers" || missing="${missing:+$missing and }memory"
   [ -n "$missing" ] || return 0
   problem "This host doesn't let your user set a $missing limit, so the container can't start with one: see 'Resources' in README.md, or run ./setup.sh and answer none."
@@ -787,6 +793,7 @@ fi
 
 echo "== Resources"
 ask_limit "CPUs the container may use, e.g. 8" "$(env_get CPU_LIMIT)" is_cpus; cpus=$answer
+ask_limit "Host CPUs it runs on, as in lscpu -e, e.g. 0-7" "$(env_get CPUSET)" is_cpuset; cpuset=$answer
 ask_limit "Memory it may use, e.g. 32g" "$(env_get MEMORY_LIMIT)" is_memory; memory=$answer
 tmp_default=$(env_get TMP_SIZE)
 if [ "$first_run" = 1 ]; then   # with plenty of memory: a quarter of what the container may use
@@ -832,6 +839,7 @@ save ENABLE_DOCKER "$docker"
 save SSH_AUTHORIZED_KEYS "$ssh_keys"
 save RUNNERS "$runners"
 save CPU_LIMIT "$cpus"
+save CPUSET "$cpuset"
 save MEMORY_LIMIT "$memory"
 save TMP_SIZE "$tmp_size"
 save ROCM "${rocm:-0}"
@@ -892,7 +900,7 @@ mv "$ENV_TMP" "$ENV_FILE"
 
 echo
 echo "Wrote $ENV_FILE and $OVERRIDE ($engine${runtime:+ with $runtime}, GPU: $gpu, KVM: $([ -n "$kvm" ] && echo yes || echo no))."
-echo "Limits: ${cpus:-all} CPUs, ${memory:-all} memory. /tmp: ${tmp_size:-on disk}${tmp_size:+ in memory}."
+echo "Limits: ${cpus:-all} CPUs${cpuset:+ (on $cpuset)}, ${memory:-all} memory. /tmp: ${tmp_size:-on disk}${tmp_size:+ in memory}."
 publish_ports || echo "No ports are published, as PUBLISH_PORTS is off in $ENV_FILE."
 [ -z "$kept" ] || echo "Kept your own changes to $OVERRIDE."
 [ -z "$backup" ] || echo "Your previous $OVERRIDE is now $backup. Anything you added to it is not in the new one: copy it over."
