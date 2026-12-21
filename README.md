@@ -398,8 +398,8 @@ comes with a cost:
 Leave it off unless the keep-list holds every session that you want to keep.
 
 
-**Replacing a long-lived session.** `rotate-session <old short id> "<first prompt>"` starts a fresh background session in
-the old one's folder with its saved options (name, Remote Control, model, effort, permission mode), so it keeps its name
+**Replacing a long-lived session.** `rotate-session <old short id> "<first prompt>" [--cwd <dir>]` starts a fresh background session in
+the old one's folder (or `--cwd`, which must be a trusted folder: `/workspace` lets claude.ai links reach `/workspace/shared`) with its saved options (name, Remote Control, model, effort, permission mode), so it keeps its name
 and shows on claude.ai the same way (with `remoteControlAtStartup` on in `~/.claude/settings.json`). It also swaps the
 old id for the new one in `~/.claude/rc-autoresume.list`, so the next boot wakes the successor. It does not stop the old
 session: the first prompt asks the successor to run `claude stop <old id>` once it has taken over. `--dry-run` prints

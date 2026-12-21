@@ -24,4 +24,7 @@ grep -q '^9e8d7c6b   # Slip Angle Orchestrator$' "$T/cfg/rc-autoresume.list" || 
 grep -q '^a1b2c3d4' "$T/cfg/rc-autoresume.list" && fail "boot list: old id gone"
 grep -q '^# boot list$' "$T/cfg/rc-autoresume.list" && grep -q '^ffff0000' "$T/cfg/rc-autoresume.list" || fail "other lines kept"
 CLAUDE_CONFIG_DIR="$T/cfg" "$HERE/rotate-session.sh" deadbeef "x" >/dev/null 2>&1 && fail "an id not on the list is refused"
-echo "rotate-session: 8 checks ok"
+mkdir -p "$T/other"; printf 'a1b2c3d4   # x\n' > "$T/cfg/rc-autoresume.list"
+PATH="$T/bin:$PATH" STUB_ARGS="$T/args" CLAUDE_CONFIG_DIR="$T/cfg" "$HERE/rotate-session.sh" a1b2c3d4 "p" --cwd "$T/other" >/dev/null || fail "--cwd run"
+grep -qx "$T/other" "$T/args" || fail "--cwd starts the successor there"
+echo "rotate-session: 9 checks ok"
